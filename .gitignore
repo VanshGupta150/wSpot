@@ -1,6 +1,28 @@
+# Build & publish outputs
 bin/
 obj/
-.vs/
-*.user
 publish/
+
+# IDE & user files
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Test artifacts & crash dumps
 TestResults/
+*.dmp
+
+# Runtime & local databases / logs
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS metadata
+Thumbs.db
+Desktop.ini
