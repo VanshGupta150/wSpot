@@ -36,8 +36,10 @@ namespace wSpot.Helpers
         public static IEnumerable<int>? GetIndices(DependencyObject element) => (IEnumerable<int>?)element.GetValue(IndicesProperty);
         public static void SetIndices(DependencyObject element, IEnumerable<int>? value) => element.SetValue(IndicesProperty, value);
 
-        // Created once and frozen, so every row shares it and it can't be changed by accident.
-        private static readonly Brush AccentBrush = CreateAccentBrush();
+        private static readonly Brush FallbackAccentBrush = CreateAccentBrush();
+
+        private static Brush GetAccentBrush() =>
+            Application.Current?.TryFindResource("MatchHighlightBrush") as Brush ?? FallbackAccentBrush;
 
         private static Brush CreateAccentBrush()
         {
@@ -97,7 +99,7 @@ namespace wSpot.Helpers
             if (highlighted)
             {
                 run.FontWeight = FontWeights.Bold;
-                run.Foreground = AccentBrush;
+                run.Foreground = GetAccentBrush();
             }
 
             return run;

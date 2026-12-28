@@ -14,7 +14,11 @@ namespace wSpot.Models
         Folder,
         Command,     // a built-in quick command: Lock, Restart, Task Manager...
         Calculator,  // the answer to a typed math expression
-        WebSearch    // the "Search the web for ..." fallback row
+        WebSearch,   // the "Search the web for ..." fallback row
+        AiResponse,  // local Ollama / cloud AI response row
+        Setting,     // a Windows Settings page or direct system toggle
+        Window,      // an open top-level window (Window Switcher)
+        Clipboard    // a recent text clip from Clipboard History
     }
 
     /// <summary>
@@ -54,6 +58,24 @@ namespace wSpot.Models
         /// </summary>
         public Func<string?>? Run { get; set; }
 
+        /// <summary>
+        /// For asynchronous built-in actions (such as toggling Bluetooth or Wi-Fi radios).
+        /// Returns whether it succeeded plus a short status message to show the user.
+        /// </summary>
+        public Func<Task<(bool Success, string Message)>>? RunAsync { get; set; }
+
+        /// <summary>
+        /// When true, successful execution keeps the launcher open so the user can see
+        /// the updated status message (used for quick toggles like Mute or Bluetooth On/Off).
+        /// </summary>
+        public bool KeepOpenAfterRun { get; set; }
+
+        /// <summary>Optional working directory used when launching this entry (e.g. shell commands).</summary>
+        public string WorkingDirectory { get; set; } = string.Empty;
+
+        /// <summary>Optional #RRGGBB swatch shown in the icon slot for color preview rows.</summary>
+        public string? PreviewColorHex { get; set; }
+
         /// <summary>Grey second line under the name.</summary>
         public string Subtitle => Kind switch
         {
@@ -72,6 +94,10 @@ namespace wSpot.Models
             ResultKind.Command => "Command",
             ResultKind.Calculator => "Calculator",
             ResultKind.WebSearch => "Web",
+            ResultKind.AiResponse => "AI",
+            ResultKind.Setting => "Setting",
+            ResultKind.Window => "Window",
+            ResultKind.Clipboard => "Clipboard",
             _ => string.Empty
         };
 
@@ -88,6 +114,7 @@ namespace wSpot.Models
                 {
                     ResultKind.App => TargetPath + "|" + Name,
                     ResultKind.Command => Name,
+                    ResultKind.Setting => Name,
                     _ => TargetPath
                 };
 
