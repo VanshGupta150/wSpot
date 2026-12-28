@@ -57,5 +57,21 @@ namespace wSpot.Tests
             Assert.NotNull(indices);
             Assert.Empty(indices);
         }
+
+        [Theory]
+        [InlineData("on screen keyboard", "On-Screen Keyboard")]
+        [InlineData("on screen", "On-Screen Keyboard")]
+        [InlineData("wi fi", "Wi-Fi Settings")]
+        [InlineData("sub process", "sub_process")]
+        public void Score_QueryWithSpaces_MatchesSeparatorsInTarget(string query, string target)
+        {
+            int? score = FuzzyMatcher.Score(query, target);
+            Assert.NotNull(score);
+            Assert.True(score.Value > 0);
+
+            int[]? indices = FuzzyMatcher.MatchedIndices(query, target);
+            Assert.NotNull(indices);
+            Assert.Equal(query.Length, indices.Length);
+        }
     }
 }
