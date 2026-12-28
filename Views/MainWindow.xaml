@@ -1,0 +1,854 @@
+<Window x:Class="wSpot.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:helpers="clr-namespace:wSpot.Helpers"
+        xmlns:viewModels="clr-namespace:wSpot.ViewModels"
+        Title="wSpot"
+        Width="1000"
+        SizeToContent="Height"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        WindowStartupLocation="Manual"
+        Deactivated="Window_Deactivated"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        Visibility="Visible"
+        ResizeMode="NoResize"
+        Icon="pack://application:,,,/Assets/wSpot.ico">
+
+    <Window.InputBindings>
+        <KeyBinding Key="Return" Command="{Binding LaunchCommand}" />
+        <KeyBinding Key="Return" Modifiers="Control" Command="{Binding RevealCommand}" />
+    </Window.InputBindings>
+
+    <Window.Resources>
+        <Style x:Key="RowActionButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#443B82F6" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HeaderModePillBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource BgChipBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderGlassBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="11,4" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="pill"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="12"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="pill" Property="Background" Value="{DynamicResource BgHoverBrush}" />
+                                <Setter TargetName="pill" Property="BorderBrush" Value="{DynamicResource AccentBlueBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="pill" Property="Opacity" Value="0.82" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FooterLinkBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter VerticalAlignment="Center" />
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="Keycap" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource BgChipBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderGlassBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="5,1" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style x:Key="KeycapText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        </Style>
+
+        <Style x:Key="HintLabel" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,10,0" />
+        </Style>
+
+        <Style x:Key="ResultRowStyle" TargetType="ListBoxItem">
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="ResultRow_PreviewMouseLeftButtonDown" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="RowBorder"
+                                Margin="8,2"
+                                CornerRadius="10"
+                                BorderThickness="1"
+                                BorderBrush="Transparent"
+                                Background="Transparent">
+                            <Grid>
+                                <Border x:Name="AccentBar"
+                                        Width="3"
+                                        HorizontalAlignment="Left"
+                                        Margin="0,8,0,8"
+                                        CornerRadius="2"
+                                        Background="{DynamicResource AccentGradientBrush}"
+                                        Visibility="Collapsed" />
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource BgHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource SelectedRowGradientBrush}" />
+                                <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource SelectedRowBorderBrush}" />
+                                <Setter TargetName="AccentBar" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border CornerRadius="20"
+            Background="{DynamicResource ShellBackdropBrush}"
+            BorderBrush="{DynamicResource BorderGlassBrush}"
+            BorderThickness="1">
+        <!-- 3-Row Layout: fixed Header (Auto), scrollable Body (*), fixed Footer (Auto).
+             Combined with Window.MaxHeight anchored to the top edge, both header and
+             footer always remain visible between Top and the taskbar. -->
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- ==================== ROW 0: Search Header + Divider ==================== -->
+            <StackPanel Grid.Row="0">
+                <Grid Height="64">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Mode-adaptive left icon -->
+                    <Grid Grid.Column="0" Margin="18,0,4,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <!-- Launcher mode: frameless gradient vector lens (no square edges) -->
+                        <Canvas Width="24"
+                                Height="24"
+                                Margin="4,0,2,0"
+                                Visibility="{Binding IsLauncherMode, Converter={StaticResource BoolToVis}}">
+                            <Ellipse Canvas.Left="2"
+                                     Canvas.Top="2"
+                                     Width="15"
+                                     Height="15"
+                                     StrokeThickness="2.6">
+                                <Ellipse.Stroke>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#FF38BDF8" Offset="0" />
+                                        <GradientStop Color="#FF6366F1" Offset="0.55" />
+                                        <GradientStop Color="#FFD8B4FE" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Ellipse.Stroke>
+                            </Ellipse>
+                            <Line X1="15.2" Y1="15.2"
+                                  X2="21.2" Y2="21.2"
+                                  StrokeThickness="2.8"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round">
+                                <Line.Stroke>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#FF818CF8" Offset="0" />
+                                        <GradientStop Color="#FFE9D5FF" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Line.Stroke>
+                            </Line>
+                        </Canvas>
+
+                        <!-- Terminal mode: clean >_ badge -->
+                        <Border Width="34"
+                                Height="34"
+                                CornerRadius="9"
+                                Background="{DynamicResource BgChipBrush}"
+                                BorderBrush="{DynamicResource BorderGlassBrush}"
+                                BorderThickness="1"
+                                Visibility="{Binding IsTerminalMode, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="&gt;_"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="13.5"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Margin="0,-1,0,0" />
+                        </Border>
+
+                        <!-- AI mode: clean 4-point spark badge -->
+                        <Border Width="34"
+                                Height="34"
+                                CornerRadius="9"
+                                Background="{DynamicResource BgChipBrush}"
+                                BorderBrush="{DynamicResource BorderGlassBrush}"
+                                BorderThickness="1"
+                                Visibility="{Binding IsAiMode, Converter={StaticResource BoolToVis}}">
+                            <Path Data="M12,2 C12.4,7.4 16.6,11.6 22,12 C16.6,12.4 12.4,16.6 12,22 C11.6,16.6 7.4,12.4 2,12 C7.4,11.6 11.6,7.4 12,2 Z M19,3 L19.6,5.4 L22,6 L19.6,6.6 L19,9 L18.4,6.6 L16,6 L18.4,5.4 Z"
+                                  Width="18"
+                                  Height="18"
+                                  Stretch="Uniform"
+                                  Fill="{DynamicResource AccentCyanBrush}"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+
+                    <!-- Search input + caret-aligned placeholder overlay -->
+                    <Grid Grid.Column="1">
+                        <TextBox x:Name="SearchBox"
+                                 AutomationProperties.Name="Search input"
+                                 Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                 Background="Transparent"
+                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                 BorderThickness="0"
+                                 FontFamily="Segoe UI Variable Text, Segoe UI"
+                                 FontSize="20"
+                                 Height="64"
+                                 VerticalContentAlignment="Center"
+                                 Padding="10,0,12,0"
+                                 CaretBrush="{DynamicResource AccentCyanBrush}"
+                                 PreviewKeyDown="SearchBox_PreviewKeyDown" />
+                        <TextBlock FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="20"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,12,0"
+                                   IsHitTestVisible="False"
+                                   Visibility="{Binding ShowInlinePlaceholder, Converter={StaticResource BoolToVis}}">
+                            <Run Text="{Binding SearchText, Mode=OneWay}" Foreground="Transparent" /><Run Text="{Binding InlinePlaceholderText, Mode=OneWay}" Foreground="{DynamicResource TextMutedBrush}" />
+                        </TextBlock>
+                    </Grid>
+
+                    <!-- Right-side mode pills (Pinned + PS/CMD + Auto/Gemini/Ollama) -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,18,0">
+                        <Button Style="{StaticResource HeaderModePillBtn}"
+                                Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"
+                                Click="TogglePin_Click"
+                                AutomationProperties.Name="Toggle window pin"
+                                Margin="0,0,8,0"
+                                ToolTip="Pinned (stays open behind other apps, visible in taskbar &amp; Alt+Tab) — click or press Ctrl+P to unpin">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE718;"
+                                           FontFamily="Segoe MDL2 Assets"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource AccentCyanBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,5,0" />
+                                <TextBlock Text="Pinned" Foreground="{DynamicResource AccentCyanBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource HeaderModePillBtn}"
+                                Content="{Binding InlineTerminal.ShellBadgeLabel}"
+                                Visibility="{Binding IsTerminalMode, Converter={StaticResource BoolToVis}}"
+                                Click="CycleShell_Click"
+                                AutomationProperties.Name="Switch terminal shell between PowerShell and CMD"
+                                ToolTip="Click to switch between PowerShell and CMD" />
+
+                        <Button Style="{StaticResource HeaderModePillBtn}"
+                                Content="{Binding InlineAi.ProviderBadgeLabel}"
+                                Visibility="{Binding IsAiMode, Converter={StaticResource BoolToVis}}"
+                                Click="CycleAiProvider_Click"
+                                AutomationProperties.Name="Switch AI provider between Auto, Gemini, and Ollama"
+                                ToolTip="{Binding InlineAi.ProviderTooltip}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Crisp Hairline Divider -->
+                <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="16,0,16,0" />
+            </StackPanel>
+
+            <!-- ==================== ROW 1: Active Body Panel ==================== -->
+            <Grid Grid.Row="1">
+                <!-- 1A. Launcher Results -->
+                <Grid Visibility="{Binding IsLauncherMode, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0"
+                               Text="{Binding ListHeader}"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Padding="18,9,18,3">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ListHeader}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <ListBox Grid.Row="1"
+                             x:Name="ResultsListBox"
+                             ItemsSource="{Binding Results}"
+                             SelectedItem="{Binding SelectedResult}"
+                             ItemContainerStyle="{StaticResource ResultRowStyle}"
+                             SelectionChanged="ResultsListBox_SelectionChanged"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Foreground="{DynamicResource TextPrimaryBrush}"
+                             Padding="0,4">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="12,7" ToolTip="{Binding ToolTipText}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Grid Grid.Column="0" Width="32" Height="32" Margin="2,0,12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Glyph}"
+                                                   FontFamily="Segoe MDL2 Assets"
+                                                   FontSize="17"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasIcon}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding HasPreviewColor}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <Border Width="26"
+                                                Height="26"
+                                                CornerRadius="7"
+                                                BorderBrush="#44FFFFFF"
+                                                BorderThickness="1"
+                                                Background="{Binding PreviewColorBrush}"
+                                                Visibility="{Binding HasPreviewColor, Converter={StaticResource BoolToVis}}"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" />
+                                        <Image Source="{Binding Icon}"
+                                               Width="28"
+                                               Height="28"
+                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                    </Grid>
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="13.5"
+                                                   FontWeight="Medium"
+                                                   TextWrapping="Wrap"
+                                                   LineHeight="19"
+                                                   helpers:HighlightText.Text="{Binding Name}"
+                                                   helpers:HighlightText.Indices="{Binding MatchedIndices}" />
+                                        <TextBlock Text="{Binding Subtitle}"
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource TextMutedBrush}"
+                                                   Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,2,0">
+                                        <Button Style="{StaticResource RowActionButtonStyle}"
+                                                ToolTip="Open containing folder (Ctrl+Enter)"
+                                                Visibility="{Binding CanReveal, Converter={StaticResource BoolToVis}}"
+                                                Click="RevealButton_Click"
+                                                AutomationProperties.Name="Open containing folder"
+                                                Tag="{Binding}">
+                                            <TextBlock Text="&#xED25;" FontFamily="Segoe MDL2 Assets" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </Button>
+                                        <Button Style="{StaticResource RowActionButtonStyle}"
+                                                ToolTip="Copy path to clipboard"
+                                                Visibility="{Binding CanCopyPath, Converter={StaticResource BoolToVis}}"
+                                                Click="CopyPathButton_Click"
+                                                AutomationProperties.Name="Copy path to clipboard"
+                                                Tag="{Binding}"
+                                                Margin="3,0,0,0">
+                                            <TextBlock Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </Button>
+                                        <Border Margin="8,0,0,0"
+                                                Padding="7,2.5"
+                                                CornerRadius="6"
+                                                Background="{DynamicResource BgChipBrush}"
+                                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                BorderThickness="1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding KindLabel}"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+
+                <!-- 1B. Inline Terminal Panel (wrapped in solid Card-Opacity console card for crisp readability) -->
+                <ScrollViewer x:Name="TerminalScrollViewer"
+                              Visibility="{Binding IsTerminalMode, Converter={StaticResource BoolToVis}}"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              ScrollChanged="TerminalScrollViewer_ScrollChanged"
+                              Padding="16,12,16,12">
+                    <Border Background="{DynamicResource BgInputBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="16,13">
+                        <StackPanel>
+                            <!-- Empty state hint -->
+                            <TextBlock Foreground="{DynamicResource TextMutedBrush}"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="12.5"
+                                       Margin="0,2,0,4"
+                                       TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="Type a command and press Enter — cd, env vars, and history persist in this session." />
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding InlineTerminal.HasEntries}" Value="False">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+
+                            <!-- Transcript Entries -->
+                            <ItemsControl ItemsSource="{Binding InlineTerminal.Entries}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type viewModels:TerminalEntryItem}">
+                                        <StackPanel Margin="0,0,0,10">
+                                            <DockPanel LastChildFill="False">
+                                                <TextBox DockPanel.Dock="Left"
+                                                         Text="{Binding DisplayPrompt, Mode=OneWay}"
+                                                         IsReadOnly="True"
+                                                         BorderThickness="0"
+                                                         Background="Transparent"
+                                                         Foreground="{DynamicResource AccentEmeraldBrush}"
+                                                         FontFamily="Cascadia Mono, Consolas"
+                                                         FontSize="13"
+                                                         FontWeight="SemiBold"
+                                                         TextWrapping="Wrap"
+                                                         Padding="0"
+                                                         Cursor="IBeam"
+                                                         MaxWidth="800" />
+                                                <Button DockPanel.Dock="Right"
+                                                        Style="{StaticResource FooterLinkBtn}"
+                                                        Content="Copy"
+                                                        FontSize="10.5"
+                                                        Margin="8,0,0,0"
+                                                        Visibility="{Binding HasOutput, Converter={StaticResource BoolToVis}}"
+                                                        Click="CopyTerminalOutput_Click"
+                                                        AutomationProperties.Name="Copy terminal output"
+                                                        Tag="{Binding Output}" />
+                                                <TextBlock DockPanel.Dock="Right"
+                                                           Text="{Binding ExitLabel}"
+                                                           FontFamily="Cascadia Mono, Consolas"
+                                                           FontSize="10.5"
+                                                           Margin="8,0,0,0"
+                                                           VerticalAlignment="Center">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource AccentCyanBrush}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource AccentRoseBrush}" />
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding OpenedExternally}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Setter Property="Foreground" Value="{DynamicResource AccentCyanBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </DockPanel>
+
+                                            <TextBox Text="{Binding Output, Mode=OneWay}"
+                                                     IsReadOnly="True"
+                                                     BorderThickness="0"
+                                                     Background="Transparent"
+                                                     Foreground="{DynamicResource TextPrimaryBrush}"
+                                                     FontFamily="Cascadia Mono, Consolas"
+                                                     FontSize="12.5"
+                                                     TextWrapping="Wrap"
+                                                     Padding="0,2,0,0"
+                                                     Cursor="IBeam"
+                                                     SelectionBrush="{DynamicResource AccentBlueBrush}"
+                                                     Visibility="{Binding HasOutput, Converter={StaticResource BoolToVis}}" />
+
+                                            <TextBlock Text="Done"
+                                                       Foreground="{DynamicResource TextMutedBrush}"
+                                                       FontFamily="Cascadia Mono, Consolas"
+                                                       FontSize="11.5"
+                                                       Margin="0,2,0,0"
+                                                       Visibility="{Binding ShowDoneNote, Converter={StaticResource BoolToVis}}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </ScrollViewer>
+
+                <!-- 1C. Inline AI Panel (each reply in a solid Card-Opacity card for crisp readability) -->
+                <ScrollViewer x:Name="AiScrollViewer"
+                              Visibility="{Binding IsAiMode, Converter={StaticResource BoolToVis}}"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              ScrollChanged="AiScrollViewer_ScrollChanged"
+                              Padding="16,12,16,12">
+                    <StackPanel>
+                        <!-- Empty state hint card -->
+                        <Border Background="{DynamicResource BgSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                Padding="16,13">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding InlineAi.HasMessages}" Value="False">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="Ask anything — answers stream right here and follow-ups use this same search box."
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="13.5"
+                                       TextWrapping="Wrap" />
+                        </Border>
+
+                        <!-- Conversation Turns -->
+                        <ItemsControl ItemsSource="{Binding InlineAi.Messages}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type viewModels:AiChatMessageItem}">
+                                    <Grid>
+                                        <!-- User Prompt (clean muted header line right above the reply card) -->
+                                        <TextBox Text="{Binding Content, Mode=OneWay}"
+                                                 IsReadOnly="True"
+                                                 BorderThickness="0"
+                                                 Background="Transparent"
+                                                 Foreground="{DynamicResource TextSecondaryBrush}"
+                                                 FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                 FontSize="13.5"
+                                                 FontWeight="Medium"
+                                                 TextWrapping="Wrap"
+                                                 Padding="6,0"
+                                                 Margin="0,8,0,4"
+                                                 Cursor="IBeam"
+                                                 Visibility="{Binding IsUser, Converter={StaticResource BoolToVis}}" />
+
+                                        <!-- Assistant Reply Card (solid surface backing + subtle border + actual-model badge) -->
+                                        <Border Background="{DynamicResource BgSurfaceBrush}"
+                                                BorderBrush="{DynamicResource AiBubbleBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="12"
+                                                Padding="16,13"
+                                                Margin="0,2,0,10"
+                                                Visibility="{Binding IsAssistant, Converter={StaticResource BoolToVis}}">
+                                            <StackPanel>
+                                                <StackPanel helpers:MarkdownViewer.Markdown="{Binding Content}" />
+
+                                                <!-- Local file/folder grounding cards -->
+                                                <ItemsControl ItemsSource="{Binding AttachedItems}" Margin="0,8,0,0">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="{x:Type viewModels:LocalItemCard}">
+                                                            <Border Background="{DynamicResource BgInputBrush}"
+                                                                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="10"
+                                                                    Padding="12,8"
+                                                                    Margin="0,4,0,0">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Image Source="{Binding Icon}"
+                                                                           Width="24"
+                                                                           Height="24"
+                                                                           Margin="0,0,10,0"
+                                                                           VerticalAlignment="Center"
+                                                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                        <StackPanel Orientation="Horizontal">
+                                                                            <TextBlock Text="{Binding Name}"
+                                                                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                                                                       FontWeight="SemiBold"
+                                                                                       FontSize="12.5" />
+                                                                            <Border Background="{DynamicResource BgChipBrush}"
+                                                                                    CornerRadius="4"
+                                                                                    Padding="5,1"
+                                                                                    Margin="7,0,0,0">
+                                                                                <TextBlock Text="{Binding TypeLabel}"
+                                                                                           Foreground="{DynamicResource AccentEmeraldBrush}"
+                                                                                           FontSize="9.5"
+                                                                                           FontWeight="SemiBold" />
+                                                                            </Border>
+                                                                        </StackPanel>
+                                                                        <TextBlock Text="{Binding FullPath}"
+                                                                                   Foreground="{DynamicResource TextMutedBrush}"
+                                                                                   FontSize="11"
+                                                                                   TextTrimming="CharacterEllipsis"
+                                                                                   Margin="0,1,0,0" />
+                                                                    </StackPanel>
+                                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                                        <Button Content="Open"
+                                                                                Style="{StaticResource PrimaryPillBtn}"
+                                                                                Padding="10,4"
+                                                                                FontSize="11"
+                                                                                Focusable="False"
+                                                                                Click="OpenLocalItem_Click"
+                                                                                Tag="{Binding}" />
+                                                                        <Button Content="Reveal"
+                                                                                Style="{StaticResource SoftGlassBtn}"
+                                                                                Padding="9,4"
+                                                                                FontSize="11"
+                                                                                Margin="5,0,0,0"
+                                                                                Focusable="False"
+                                                                                Click="RevealLocalItem_Click"
+                                                                                Tag="{Binding}" />
+                                                                    </StackPanel>
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+
+                                                <!-- Actual model label + copy action -->
+                                                <DockPanel LastChildFill="False" Margin="0,8,0,0">
+                                                    <Border DockPanel.Dock="Left"
+                                                            Background="{DynamicResource BgChipBrush}"
+                                                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                            BorderThickness="1"
+                                                            CornerRadius="5"
+                                                            Padding="6,1.5">
+                                                        <TextBlock Text="{Binding ModelBadge}"
+                                                                   Foreground="{DynamicResource AccentCyanBrush}"
+                                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                                   FontSize="10"
+                                                                   FontWeight="SemiBold" />
+                                                    </Border>
+                                                    <Button DockPanel.Dock="Left"
+                                                            Style="{StaticResource FooterLinkBtn}"
+                                                            Content="Copy"
+                                                            FontSize="10.5"
+                                                            Margin="10,0,0,0"
+                                                            Click="CopyAiMessage_Click"
+                                                            AutomationProperties.Name="Copy AI reply"
+                                                            Tag="{Binding Content}" />
+                                                </DockPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- ==================== ROW 2: Mode-Adaptive Footer ==================== -->
+            <StackPanel Grid.Row="2">
+                <!-- 2A. Launcher Empty Keycap Hint Footer -->
+                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="16,9"
+                        Visibility="{Binding ShowEmptyLauncherFooter, Converter={StaticResource BoolToVis}}">
+                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="f" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="files" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="a" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="apps" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="s" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="settings" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="w" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="windows" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="cb" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="clipboard" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="=" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="calc" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="&gt;" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="terminal" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="?" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="AI" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="Ctrl+P" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="pin" Style="{StaticResource HintLabel}" />
+                        <Border Style="{StaticResource Keycap}"><TextBlock Text="Ctrl+↵" Style="{StaticResource KeycapText}" /></Border>
+                        <TextBlock Text="reveal" Style="{StaticResource HintLabel}" Margin="0" />
+                    </WrapPanel>
+                </Border>
+
+                <!-- 2B. Launcher Status Bar -->
+                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="18,8"
+                        Visibility="{Binding ShowLauncherStatusBar, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding StatusMessage}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <!-- 2C. Inline Terminal Footer -->
+                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="20,9"
+                        Visibility="{Binding IsTerminalMode, Converter={StaticResource BoolToVis}}">
+                    <DockPanel LastChildFill="False">
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding InlineTerminal.CurrentDirectory}"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="11"
+                                       MaxWidth="360"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="  ·  running (Ctrl+C stop)"
+                                       Foreground="{DynamicResource AccentCyanBrush}"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="11"
+                                       VerticalAlignment="Center"
+                                       Visibility="{Binding InlineTerminal.IsRunning, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="Enter run  ·  ↑↓ history  ·  Ctrl+Enter real terminal  ·  Ctrl+P pin  ·  Esc hide"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="10.5"
+                                   VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+
+                <!-- 2D. Inline AI Footer -->
+                <Border BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="0,1,0,0"
+                        Padding="20,9"
+                        Visibility="{Binding IsAiMode, Converter={StaticResource BoolToVis}}">
+                    <DockPanel LastChildFill="False">
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource FooterLinkBtn}"
+                                    Content="Ctrl+N new chat"
+                                    Click="NewAiChat_Click"
+                                    AutomationProperties.Name="Start new AI chat"
+                                    ToolTip="Clear conversation and start fresh (Ctrl+N)" />
+                            <Button Style="{StaticResource FooterLinkBtn}"
+                                    Content="  ·  Stop"
+                                    Foreground="{DynamicResource AccentRoseBrush}"
+                                    Visibility="{Binding InlineAi.IsBusy, Converter={StaticResource BoolToVis}}"
+                                    Click="StopAi_Click"
+                                    AutomationProperties.Name="Stop AI generation"
+                                    ToolTip="Stop streaming response" />
+                        </StackPanel>
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="Enter ask  ·  Ctrl+Enter web  ·  Ctrl+P pin  ·  Esc hide"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="10.5"
+                                   VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

@@ -1,0 +1,395 @@
+<Window x:Class="wSpot.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="wSpot Settings"
+        Width="700"
+        Height="680"
+        MinWidth="540"
+        MinHeight="500"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="True"
+        Icon="pack://application:,,,/Assets/wSpot.ico"
+        KeyDown="Window_KeyDown">
+
+    <Border Background="{DynamicResource ShellBackdropBrush}"
+            BorderBrush="{DynamicResource BorderGlassBrush}"
+            BorderThickness="1"
+            CornerRadius="18">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource HeaderBackdropBrush}"
+                    CornerRadius="18,18,0,0"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="18,12,10,12"
+                    MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right"
+                            Content="✕"
+                            Style="{StaticResource WindowCloseBtn}"
+                            Click="Close_Click" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image Source="pack://application:,,,/Assets/wSpot-logo.png"
+                               Width="28"
+                               Height="28"
+                               Margin="0,0,10,0"
+                               VerticalAlignment="Center"
+                               RenderOptions.BitmapScalingMode="HighQuality" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="wSpot Settings"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="14"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="Shortcuts, indexing, and AI configuration"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       FontSize="10"
+                                       Margin="0,-1,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Content -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="20,16,20,8">
+                <StackPanel>
+                    <!-- Appearance / Color Themes -->
+                    <Border Style="{StaticResource GlassCard}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,10">
+                                <TextBlock DockPanel.Dock="Left" Text="Appearance" Style="{StaticResource GlassCardTitle}" Margin="0" />
+                                <TextBlock DockPanel.Dock="Right"
+                                           x:Name="SelectedThemeLabel"
+                                           Foreground="{DynamicResource AccentCyanBrush}"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+
+                            <WrapPanel x:Name="ThemeSwatchesPanel" Margin="-4,0,-4,0" />
+                            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,12,0,12" />
+
+                            <!-- Window Opacity -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="58" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Window Opacity" Style="{StaticResource FieldCaption}" />
+                                <Slider x:Name="WindowOpacitySlider"
+                                        Grid.Column="1"
+                                        Minimum="50"
+                                        Maximum="100"
+                                        TickFrequency="1"
+                                        IsSnapToTickEnabled="True"
+                                        Style="{StaticResource PremiumSlider}"
+                                        ValueChanged="AppearanceSlider_ValueChanged" />
+                                <TextBlock x:Name="WindowOpacityText"
+                                           Grid.Column="2"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="12"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+
+                            <!-- Card Opacity -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="58" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Card Opacity" Style="{StaticResource FieldCaption}" />
+                                <Slider x:Name="CardOpacitySlider"
+                                        Grid.Column="1"
+                                        Minimum="60"
+                                        Maximum="100"
+                                        TickFrequency="1"
+                                        IsSnapToTickEnabled="True"
+                                        Style="{StaticResource PremiumSlider}"
+                                        ValueChanged="AppearanceSlider_ValueChanged" />
+                                <TextBlock x:Name="CardOpacityText"
+                                           Grid.Column="2"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="12"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+
+                            <!-- Launcher Width -->
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="58" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Launcher Width" Style="{StaticResource FieldCaption}" />
+                                <Slider x:Name="LauncherWidthSlider"
+                                        Grid.Column="1"
+                                        Minimum="760"
+                                        Maximum="1160"
+                                        TickFrequency="10"
+                                        IsSnapToTickEnabled="True"
+                                        Style="{StaticResource PremiumSlider}"
+                                        ValueChanged="AppearanceSlider_ValueChanged" />
+                                <TextBlock x:Name="LauncherWidthText"
+                                           Grid.Column="2"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="12"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+
+                            <DockPanel Margin="0,4,0,0">
+                                <Button DockPanel.Dock="Right"
+                                        Content="Reset Appearance"
+                                        Style="{StaticResource GhostToolbarBtn}"
+                                        FontSize="11"
+                                        Padding="8,3"
+                                        Click="ResetAppearance_Click" />
+                                <TextBlock Text="Live preview across all open windows • Save to keep or Cancel to revert."
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           FontSize="11"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- General -->
+                    <Border Style="{StaticResource GlassCard}">
+                        <StackPanel>
+                            <TextBlock Text="General" Style="{StaticResource GlassCardTitle}" />
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Global Hotkey" Style="{StaticResource FieldCaption}" />
+                                <ComboBox x:Name="HotkeyCombo" Grid.Column="1" Height="34" Style="{StaticResource PremiumComboBox}" />
+                            </Grid>
+
+                            <CheckBox x:Name="StartWithWindowsCheck"
+                                      Content="Start wSpot automatically with Windows"
+                                      Foreground="{DynamicResource TextPrimaryBrush}"
+                                      FontFamily="Segoe UI Variable Text, Segoe UI"
+                                      FontSize="12.5"
+                                      Margin="0,2,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- File Search -->
+                    <Border Style="{StaticResource GlassCard}">
+                        <StackPanel>
+                            <TextBlock Text="File Search" Style="{StaticResource GlassCardTitle}" />
+
+                            <DockPanel Margin="0,0,0,14">
+                                <Button DockPanel.Dock="Right"
+                                        Content="Everything Setup..."
+                                        Style="{StaticResource SoftGlassBtn}"
+                                        Click="EverythingSetup_Click" />
+                                <TextBlock x:Name="EverythingStatusText"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                           FontSize="12"
+                                           VerticalAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,12,0" />
+                            </DockPanel>
+
+                            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,12" />
+
+                            <!-- Folder Scan Depth -->
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="82" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Folder Scan Depth" Style="{StaticResource FieldCaption}" />
+                                <Slider x:Name="SearchDepthSlider"
+                                        Grid.Column="1"
+                                        Minimum="1"
+                                        Maximum="20"
+                                        TickFrequency="1"
+                                        IsSnapToTickEnabled="True"
+                                        Style="{StaticResource PremiumSlider}"
+                                        ValueChanged="SearchDepthSlider_ValueChanged" />
+                                <TextBlock x:Name="SearchDepthValueText"
+                                           Grid.Column="2"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="12"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+
+                            <Border x:Name="SearchDepthInfoBox"
+                                    Background="{DynamicResource BgInputBrush}"
+                                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="10,7"
+                                    Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock x:Name="SearchDepthTierText"
+                                               Foreground="{DynamicResource AccentCyanBrush}"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               FontWeight="SemiBold"
+                                               Margin="0,0,0,2" />
+                                    <TextBlock x:Name="SearchDepthNoteText"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="Extra folders to scan (used when Everything isn't running)"
+                                       Style="{StaticResource FieldCaption}"
+                                       Margin="0,0,0,6" />
+                            <Border Background="{DynamicResource BgInputBrush}" BorderBrush="#1EFFFFFF" BorderThickness="1" CornerRadius="8" Margin="0,0,0,7">
+                                <ListBox x:Name="ExtraFoldersList"
+                                         Height="74"
+                                         Background="Transparent"
+                                         Foreground="{DynamicResource TextPrimaryBrush}"
+                                         BorderThickness="0"
+                                         Padding="6,4" />
+                            </Border>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                <Button Content="+ Add Folder" Style="{StaticResource SoftGlassBtn}" Click="AddExtraFolder_Click" Margin="0,0,6,0" />
+                                <Button Content="Remove Selected" Style="{StaticResource GhostToolbarBtn}" Click="RemoveExtraFolder_Click" />
+                            </StackPanel>
+
+                            <TextBlock Text="Excluded folders (hidden from all file search results)"
+                                       Style="{StaticResource FieldCaption}"
+                                       Margin="0,0,0,6" />
+                            <Border Background="{DynamicResource BgInputBrush}" BorderBrush="#1EFFFFFF" BorderThickness="1" CornerRadius="8" Margin="0,0,0,7">
+                                <ListBox x:Name="ExcludedFoldersList"
+                                         Height="74"
+                                         Background="Transparent"
+                                         Foreground="{DynamicResource TextPrimaryBrush}"
+                                         BorderThickness="0"
+                                         Padding="6,4" />
+                            </Border>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="+ Exclude Folder" Style="{StaticResource SoftGlassBtn}" Click="AddExcludedFolder_Click" Margin="0,0,6,0" />
+                                <Button Content="Remove Selected" Style="{StaticResource GhostToolbarBtn}" Click="RemoveExcludedFolder_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- AI Assistant -->
+                    <Border Style="{StaticResource GlassCard}">
+                        <StackPanel>
+                            <TextBlock Text="AI Assistant" Style="{StaticResource GlassCardTitle}" />
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Default Provider" Style="{StaticResource FieldCaption}" />
+                                <ComboBox x:Name="AiProviderCombo" Grid.Column="1" Height="34" Style="{StaticResource PremiumComboBox}">
+                                    <ComboBoxItem Content="Auto (Gemini + Ollama Backup)" Tag="Auto" />
+                                    <ComboBoxItem Content="Gemini (Cloud)" Tag="Gemini" />
+                                    <ComboBoxItem Content="Ollama (Local)" Tag="Ollama" />
+                                </ComboBox>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Gemini Model" Style="{StaticResource FieldCaption}" />
+                                <ComboBox x:Name="GeminiModelCombo" Grid.Column="1" Height="34" Style="{StaticResource PremiumComboBox}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Gemini API Key" Style="{StaticResource FieldCaption}" />
+                                <TextBox x:Name="GeminiKeyBox" Grid.Column="1" Height="34" Style="{StaticResource PremiumTextBox}" />
+                                <Button Grid.Column="2"
+                                        Content="Remove"
+                                        Style="{StaticResource SoftGlassBtn}"
+                                        Foreground="{DynamicResource AccentRoseBrush}"
+                                        Margin="6,0,0,0"
+                                        Click="RemoveGeminiKey_Click" />
+                            </Grid>
+                            <TextBlock x:Name="GeminiKeyStatusText"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       FontSize="11"
+                                       Margin="170,-4,0,10" />
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Ollama Model" Style="{StaticResource FieldCaption}" />
+                                <ComboBox x:Name="OllamaModelCombo" Grid.Column="1" Height="34" IsEditable="True" Style="{StaticResource PremiumComboBox}" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Request Timeout" Style="{StaticResource FieldCaption}" />
+                                <TextBox x:Name="TimeoutBox" Grid.Column="1" Height="34" Style="{StaticResource PremiumTextBox}" />
+                                <TextBlock Grid.Column="2"
+                                           Text="seconds (15–300)"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           FontSize="11.5"
+                                           VerticalAlignment="Center"
+                                           Margin="10,0,0,0" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource HeaderBackdropBrush}"
+                    CornerRadius="0,0,18,18"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="18,11">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Content="Cancel" Style="{StaticResource SoftGlassBtn}" Click="Close_Click" Margin="0,0,8,0" />
+                        <Button Content="Save Changes" Style="{StaticResource PrimaryPillBtn}" Click="Save_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="StatusText"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="0,0,12,0" />
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

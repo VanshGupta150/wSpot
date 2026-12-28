@@ -15,20 +15,38 @@ using wSpot.Services;
 
 namespace wSpot.ViewModels
 {
-    public class MainViewModel : INotifyPropertyChanged
+    public enum ActivePanelMode
+    {
+        Launcher,
+        Terminal,
+        Ai
+    }
+
+    public enum WindowHotkeyAction
+    {
+        Show,
+        BringToFront,
+        Hide
+    }
+
+    public class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         // ----- Tuning knobs: the numbers worth experimenting with for the report -----
         private const int MinFileQueryLength = 2;                // no file search for a single letter
-        private const int FileSearchDebounceMilliseconds = 120;  // wait for a typing pause before asking for files
+        private const int FileSearchDebounceMilliseconds = 35;   // brief typing pause before querying files & folders
         private const int SuggestionCount = 5;                   // rows shown in the empty box
         private const int ConfirmWindowSeconds = 5;              // how long a second Enter still counts as a confirmation
         private const int UsageRetentionDays = 180;              // usage rows older than this are deleted at startup
 
         private readonly AppDatabase _database;
 
-        private readonly List<AppEntry> _allApps;
+        private List<AppEntry> _allApps;
         private readonly List<AppEntry> _commands;
+        private readonly List<AppEntry> _settingsEntries;
         private readonly FileSearchService _fileSearch = new FileSearchService();
+        private readonly AiService _aiService = new AiService();
+        private int _isRefreshingSystemState;
+        private int _isRunningAsyncAction;
 
         // Phase 5: what the user has launched, loaded once and kept in step with the database.
         private Dictionary<string, UsageRecord> _usage = new Dictionary<string, UsageRecord>();
@@ -48,13 +66,112 @@ namespace wSpot.ViewModels
         private readonly Stopwatch _queryTimer = new Stopwatch();
         private double _appsMilliseconds;
 
-        // The footer note from the last file search ("es.exe not found..."), kept so
+        // The footer note from the last file search ("Everything not installed..."), kept so
         // it can come back after a "Press Enter again" prompt goes away.
         private string _engineNote = string.Empty;
+        private string _hotkeyFallbackNote = string.Empty;
+        private readonly ClipboardHistoryService _clipboardHistory;
+
+        /// <summary>Set by the window so the window switcher excludes wSpot itself.</summary>
+        public Func<IntPtr?>? SelfWindowHandleProvider { get; set; }
+
+        /// <summary>Set by the window (or tests) to list open windows for the 'w ' switcher.</summary>
+        public Func<List<OpenWindowInfo>>? OpenWindowsProvider { get; set; }
+
+        public ClipboardHistoryService ClipboardHistory => _clipboardHistory;
 
         // Set after the first Enter on a command that needs confirming.
         private string? _pendingConfirmKey;
         private DateTime _pendingConfirmUntilUtc;
+
+        private ActivePanelMode _activeMode = ActivePanelMode.Launcher;
+        public ActivePanelMode ActiveMode
+        {
+            get => _activeMode;
+            private set
+            {
+                if (_activeMode == value) return;
+                _activeMode = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsLauncherMode));
+                OnPropertyChanged(nameof(IsTerminalMode));
+                OnPropertyChanged(nameof(IsAiMode));
+                OnPropertyChanged(nameof(IsPinned));
+                OnPropertyChanged(nameof(ShowEmptyLauncherFooter));
+                OnPropertyChanged(nameof(ShowLauncherStatusBar));
+            }
+        }
+
+        public bool IsLauncherMode => _activeMode == ActivePanelMode.Launcher;
+        public bool IsTerminalMode => _activeMode == ActivePanelMode.Terminal;
+        public bool IsAiMode => _activeMode == ActivePanelMode.Ai;
+        public bool ShowEmptyLauncherFooter => IsLauncherMode && SearchText.Length == 0;
+        public bool ShowLauncherStatusBar => IsLauncherMode && !string.IsNullOrEmpty(StatusMessage);
+
+        // Pin defaults: inline Terminal ('>') and inline AI ('?') stay pinned open by default
+        // so clicking another window doesn't dismiss active output/chats; normal Launcher hides
+        // on click-outside unless the user pins it explicitly with Ctrl+P.
+        private bool _isLauncherPinned;
+        private bool _isTerminalPinned = true;
+        private bool _isAiPinned = true;
+
+        public bool IsPinned
+        {
+            get => _activeMode switch
+            {
+                ActivePanelMode.Terminal => _isTerminalPinned,
+                ActivePanelMode.Ai => _isAiPinned,
+                _ => _isLauncherPinned
+            };
+            set
+            {
+                if (IsPinned == value) return;
+                switch (_activeMode)
+                {
+                    case ActivePanelMode.Terminal: _isTerminalPinned = value; break;
+                    case ActivePanelMode.Ai: _isAiPinned = value; break;
+                    default: _isLauncherPinned = value; break;
+                }
+                OnPropertyChanged();
+            }
+        }
+
+        public void TogglePin() => IsPinned = !IsPinned;
+
+        /// <summary>
+        /// Decides what Ctrl+Space should do:
+        /// - Hidden -> Show clean launcher
+        /// - Visible, pinned, and behind another app -> Bring to front keeping the active session
+        /// - Otherwise (unpinned or already focused) -> Hide
+        /// </summary>
+        public static WindowHotkeyAction ResolveHotkeyAction(bool isVisible, bool isPinned, bool isFocused)
+        {
+            if (!isVisible) return WindowHotkeyAction.Show;
+            if (isPinned && !isFocused) return WindowHotkeyAction.BringToFront;
+            return WindowHotkeyAction.Hide;
+        }
+
+        public string InlinePlaceholderText
+        {
+            get
+            {
+                if (IsTerminalMode)
+                    return InlineTerminal.HasEntries ? "next command" : "run a command (cd, ipconfig, git status…)";
+                if (IsAiMode)
+                    return InlineAi.HasMessages ? "ask a follow-up" : "ask anything or find a file…";
+                return "Search apps, files, paths, settings, or ask AI...";
+            }
+        }
+
+        public bool ShowInlinePlaceholder
+        {
+            get
+            {
+                if (IsLauncherMode) return SearchText.Length == 0;
+                ParsedQuery parsed = QueryModeParser.Parse(SearchText);
+                return parsed.InnerQuery.Length == 0;
+            }
+        }
 
         private string _searchText = string.Empty;
         public string SearchText
@@ -66,6 +183,9 @@ namespace wSpot.ViewModels
                 _searchText = value;
                 OnPropertyChanged();
                 OnSearchTextChanged();
+                OnPropertyChanged(nameof(ShowEmptyLauncherFooter));
+                OnPropertyChanged(nameof(ShowInlinePlaceholder));
+                OnPropertyChanged(nameof(InlinePlaceholderText));
             }
         }
 
@@ -90,6 +210,7 @@ namespace wSpot.ViewModels
                 if (_statusMessage == value) return;
                 _statusMessage = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(ShowLauncherStatusBar));
             }
         }
 
@@ -120,18 +241,38 @@ namespace wSpot.ViewModels
         /// <summary>Set by the window: fetches the Windows icon for an app or file (see IconProvider).</summary>
         public Func<AppEntry, Task<ImageSource?>>? IconLoader { get; set; }
 
+        /// <summary>Raised when opening the wSpot Settings Window.</summary>
+        public Action? OpenSettingsRequested { get; set; }
+
+        /// <summary>Persistent inline Terminal session displayed directly inside MainWindow when typing '&gt;'.</summary>
+        public TerminalViewModel InlineTerminal { get; }
+
+        /// <summary>Persistent inline AI session displayed directly inside MainWindow when typing '?' or 'ai '.</summary>
+        public AiChatViewModel InlineAi { get; }
+
+        /// <summary>Raised when the window should move the search box caret to the end (e.g. after resetting to '&gt; ' or '? ').</summary>
+        public Action? CaretToEndRequested { get; set; }
+
+        public AiService AiServiceInstance => _aiService;
+        public FileSearchService FileSearchInstance => _fileSearch;
+
         /// <summary>Raised after something launched successfully, so the window can hide itself.</summary>
         public event Action? CloseRequested;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
-        public MainViewModel(AppDatabase database)
+        public MainViewModel(AppDatabase database, ClipboardHistoryService? clipboardHistory = null)
         {
             _database = database;
+            _clipboardHistory = clipboardHistory ?? new ClipboardHistoryService();
             _allApps = _database.GetAllApps(); // loaded once, not re-queried per keystroke
 
             _commands = QuickCommandCatalog.Create();
             _commands.Add(CreateClearHistoryCommand());
+            _commands.Add(CreateOpenSettingsCommand());
+            _commands.Add(CreateOpenTerminalCommand());
+            _settingsEntries = SettingsCatalog.Create();
+            _commands.AddRange(_settingsEntries);
 
             try
             {
@@ -144,17 +285,121 @@ namespace wSpot.ViewModels
                 // it simply starts with no history.
             }
 
-            LaunchCommand = new RelayCommand(_ => LaunchSelected());
-            RevealCommand = new RelayCommand(_ => RevealSelected());
+            // Load persistent AI settings
+            string? savedKey = _database.GetSetting("gemini_api_key");
+            if (!string.IsNullOrWhiteSpace(savedKey))
+                _aiService.GeminiApiKey = savedKey;
+
+            string? savedProvider = _database.GetSetting("ai_provider");
+            if (Enum.TryParse<AiProvider>(savedProvider, out var p))
+                _aiService.Provider = p;
+
+            string? savedGeminiModel = _database.GetSetting("gemini_model");
+            if (!string.IsNullOrWhiteSpace(savedGeminiModel))
+                _aiService.GeminiModelName = savedGeminiModel;
+
+            string? savedOllamaModel = _database.GetSetting("ollama_model");
+            if (!string.IsNullOrWhiteSpace(savedOllamaModel))
+                _aiService.OllamaModelName = savedOllamaModel;
+
+            _aiService.TimeoutSeconds = AppSettingsService.LoadAiTimeoutSeconds(_database);
+
+            var extraFolders = AppSettingsService.LoadFolderList(_database, AppSettingsService.ExtraFoldersKey);
+            var excludedFolders = AppSettingsService.LoadFolderList(_database, AppSettingsService.ExcludedFoldersKey);
+            int searchDepth = AppSettingsService.LoadSearchDepth(_database);
+            _fileSearch.UpdateFolderPreferences(extraFolders, excludedFolders, searchDepth);
+
+            InlineTerminal = new TerminalViewModel();
+            InlineTerminal.CloseLauncherRequested = () => CloseRequested?.Invoke();
+            InlineTerminal.CopyToClipboard = text => CopyToClipboard?.Invoke(text);
+            InlineTerminal.Entries.CollectionChanged += (_, _) => OnPropertyChanged(nameof(InlinePlaceholderText));
+
+            InlineAi = new AiChatViewModel(_aiService, _database, _fileSearch, autoWarmUp: false);
+            InlineAi.CopyToClipboard = text => CopyToClipboard?.Invoke(text);
+            InlineAi.Messages.CollectionChanged += (_, _) => OnPropertyChanged(nameof(InlinePlaceholderText));
+
+            LaunchCommand = new RelayCommand(_ => HandleEnterKey());
+            RevealCommand = new RelayCommand(_ => HandleCtrlEnterKey());
 
             _fileSearch.WarmUp();
+            _ = Task.Run(async () =>
+            {
+                await _aiService.WarmUpAsync();
+                App.Current?.Dispatcher?.Invoke(() =>
+                {
+                    InlineAi.SyncProviderState();
+                    if (IsLauncherMode && !string.IsNullOrWhiteSpace(SearchText))
+                        ShowResults(SearchText.Trim(), keepUnmatchedFiles: true);
+                });
+            });
+        }
+
+        /// <summary>Sets a gentle notice when Ctrl+Space was taken and a fallback hotkey is active.</summary>
+        public void SetHotkeyFallbackNote(string note)
+        {
+            _hotkeyFallbackNote = note ?? string.Empty;
+            if (string.IsNullOrEmpty(StatusMessage) && !string.IsNullOrEmpty(_hotkeyFallbackNote))
+                StatusMessage = _hotkeyFallbackNote;
         }
 
         /// <summary>Called by the window just before it appears, so the empty box shows up-to-date suggestions.</summary>
         public void OnWindowShown()
         {
+            if (!_aiService.IsAiAvailable)
+                _ = _aiService.WarmUpAsync();
+
+            _ = RefreshSystemStateAsync();
+
             if (SearchText.Trim().Length == 0)
+            {
+                ActiveMode = ActivePanelMode.Launcher;
+                if (!string.IsNullOrEmpty(_hotkeyFallbackNote))
+                    StatusMessage = _hotkeyFallbackNote;
                 ShowSuggestions();
+            }
+        }
+
+        public void OpenInlineMode(ActivePanelMode mode)
+        {
+            SearchText = mode switch
+            {
+                ActivePanelMode.Terminal => "> ",
+                ActivePanelMode.Ai => "? ",
+                _ => string.Empty
+            };
+            CaretToEndRequested?.Invoke();
+        }
+
+        private async Task RefreshSystemStateAsync()
+        {
+            if (Interlocked.CompareExchange(ref _isRefreshingSystemState, 1, 0) != 0)
+                return;
+
+            try
+            {
+                SystemLiveState state = await Task.Run(SystemToggles.ReadLiveStateAsync).ConfigureAwait(false);
+                var dispatcher = App.Current?.Dispatcher;
+                if (dispatcher is null)
+                {
+                    SettingsCatalog.ApplyLiveState(_settingsEntries, state);
+                    return;
+                }
+
+                dispatcher.Invoke(() =>
+                {
+                    SettingsCatalog.ApplyLiveState(_settingsEntries, state);
+                    if (SearchText.Trim().Length > 0 && Results.Any(r => r.Entry.Kind == ResultKind.Setting))
+                        ShowResults(SearchText.Trim(), keepUnmatchedFiles: true);
+                });
+            }
+            catch
+            {
+                // Live state badges are best-effort; never interrupt searching.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isRefreshingSystemState, 0);
+            }
         }
 
         /// <summary>Moves the highlight by one row (-1 = up, +1 = down). Called from the window's key handler.</summary>
@@ -180,10 +425,13 @@ namespace wSpot.ViewModels
             _userNavigated = false;
             ClearPendingConfirmation();
 
-            string query = SearchText.Trim();
+            // Only trim leading whitespace so trailing spaces after single-letter prefixes
+            // like "s ", "w ", "f ", "a " reach QueryModeParser intact.
+            string query = SearchText.TrimStart();
 
-            if (query.Length == 0)
+            if (query.Trim().Length == 0)
             {
+                ActiveMode = ActivePanelMode.Launcher;
                 _fileCandidates = new List<AppEntry>();
                 _engineNote = string.Empty;
                 StatusMessage = string.Empty;
@@ -191,25 +439,64 @@ namespace wSpot.ViewModels
                 return;
             }
 
-            ListHeader = string.Empty;
+            ParsedQuery parsed = QueryModeParser.Parse(query);
+
+            // '>' opens the persistent inline Terminal panel right below the search bar.
+            if (parsed.Mode == QueryMode.Shell)
+            {
+                ActiveMode = ActivePanelMode.Terminal;
+                _fileCandidates = new List<AppEntry>();
+                _engineNote = string.Empty;
+                ListHeader = string.Empty;
+                StatusMessage = string.Empty;
+                Results.Clear();
+                SelectedResult = null;
+                return;
+            }
+
+            // '?' or 'ai ' opens the persistent inline AI panel right below the search bar.
+            if (parsed.Mode == QueryMode.Ai)
+            {
+                ActiveMode = ActivePanelMode.Ai;
+                _fileCandidates = new List<AppEntry>();
+                _engineNote = string.Empty;
+                ListHeader = string.Empty;
+                StatusMessage = string.Empty;
+                Results.Clear();
+                SelectedResult = null;
+                return;
+            }
+
+            ActiveMode = ActivePanelMode.Launcher;
+            ListHeader = parsed.Mode switch
+            {
+                QueryMode.FilesOnly => "Files & Folders  (f)",
+                QueryMode.AppsOnly => "Apps  (a)",
+                QueryMode.SettingsOnly => "Settings & Toggles  (s)",
+                QueryMode.Windows => "Open Windows  (w)",
+                QueryMode.Clipboard => "Clipboard History  (cb)",
+                QueryMode.Calculator => "Calculator & Quick Tools  (=)",
+                _ => string.Empty
+            };
             _queryTimer.Restart();
 
-            if (query.Length < MinFileQueryLength)
+            bool isDirectPath = DirectPathResolver.LooksLikePath(DirectPathResolver.NormalizeCandidate(parsed.InnerQuery));
+            bool wantsFiles = !isDirectPath && (parsed.Mode == QueryMode.All || parsed.Mode == QueryMode.FilesOnly);
+            if (!wantsFiles || parsed.InnerQuery.Length < MinFileQueryLength)
                 _fileCandidates = new List<AppEntry>();
 
-            // Step 1, instant: apps, commands, a calculation, plus any files from the
-            // last search that still match.
+            // Step 1, instant: apps, commands, a calculation, windows, clipboard, shell, plus cached files.
             ShowResults(query, keepUnmatchedFiles: false);
             _appsMilliseconds = _queryTimer.Elapsed.TotalMilliseconds;
 
-            // Step 2, in the background: ask for files and folders and merge them in when they arrive.
-            if (query.Length >= MinFileQueryLength)
-                _ = SearchFilesAsync(query, _searchCts.Token);
+            // Step 2, in the background: ask for files and folders when mode allows it.
+            if (wantsFiles && parsed.InnerQuery.Length >= MinFileQueryLength)
+                _ = SearchFilesAsync(parsed.InnerQuery, _searchCts.Token, query);
             else
-                LogSearch(query.Length, _appsMilliseconds, null, "none", Results.Count);
+                LogSearch(query.Length, _appsMilliseconds, null, parsed.Mode.ToString().ToLowerInvariant(), Results.Count);
         }
 
-        private async Task SearchFilesAsync(string query, CancellationToken token)
+        private async Task SearchFilesAsync(string fileQuery, CancellationToken token, string fullQuery)
         {
             try
             {
@@ -217,22 +504,38 @@ namespace wSpot.ViewModels
                 // cancelled and this method ends here without searching anything.
                 await Task.Delay(FileSearchDebounceMilliseconds, token);
 
-                FileSearchResult result = await _fileSearch.SearchAsync(query, token);
+                FileSearchResult result = await _fileSearch.SearchAsync(fileQuery, token);
                 token.ThrowIfCancellationRequested();
 
-                // We are back on the UI thread here, so it's safe to touch the list.
-                _fileCandidates = result.Files.Select(path => CreateFileEntry(path))
-                    .Concat(result.Folders.Select(path => CreateFolderEntry(path)))
-                    .ToList();
+                // Build file/folder candidate objects off the UI thread so large batches never stall rendering.
+                var candidates = await Task.Run(() =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var list = new List<AppEntry>(result.Files.Count + result.Folders.Count);
+                    foreach (string path in result.Files)
+                        list.Add(CreateFileEntry(path));
+                    foreach (string path in result.Folders)
+                        list.Add(CreateFolderEntry(path));
+                    return list;
+                }, token);
+
+                token.ThrowIfCancellationRequested();
+
+                // Back on the UI thread with ready-to-rank entries.
+                _fileCandidates = candidates;
 
                 _engineNote = result.Note;
                 if (_pendingConfirmKey is null)
                     StatusMessage = result.Note;
 
-                ShowResults(query, keepUnmatchedFiles: true);
+                ShowResults(fullQuery, keepUnmatchedFiles: true);
 
-                LogSearch(query.Length, _appsMilliseconds, _queryTimer.Elapsed.TotalMilliseconds,
-                          result.Source.ToString(), Results.Count);
+                string engineLabel = string.IsNullOrEmpty(result.EngineName)
+                    ? result.Source.ToString()
+                    : result.EngineName;
+
+                LogSearch(fileQuery.Length, _appsMilliseconds, _queryTimer.Elapsed.TotalMilliseconds,
+                          engineLabel, Results.Count);
             }
             catch (OperationCanceledException)
             {
@@ -247,10 +550,378 @@ namespace wSpot.ViewModels
         /// <summary>Ranks everything against the query (see ResultRanker) and shows the result.</summary>
         private void ShowResults(string query, bool keepUnmatchedFiles)
         {
+            ParsedQuery parsed = QueryModeParser.Parse(query);
+
+            if (parsed.Mode == QueryMode.Windows)
+            {
+                ShowOpenWindowResults(parsed.InnerQuery);
+                return;
+            }
+
+            if (parsed.Mode == QueryMode.Clipboard)
+            {
+                ShowClipboardResults(parsed.InnerQuery);
+                return;
+            }
+
+            if (parsed.Mode == QueryMode.Calculator && parsed.InnerQuery.Length == 0)
+            {
+                StatusMessage = "Examples: 2+2*5  •  10 km to miles  •  255 to hex  •  ts  •  #FF5733";
+                ReplaceResults(new List<RankedResult>(), selectFirst: false);
+                return;
+            }
+
+            if ((parsed.Mode == QueryMode.FilesOnly || parsed.Mode == QueryMode.AppsOnly) && parsed.InnerQuery.Length == 0)
+            {
+                StatusMessage = parsed.Mode == QueryMode.FilesOnly
+                    ? "Type at least 2 letters after 'f ' to search files and folders."
+                    : "Type an app name after 'a ' to search installed apps.";
+                ReplaceResults(new List<RankedResult>(), selectFirst: false);
+                return;
+            }
+
+            // Direct filesystem path (e.g. C:\Users\name\Pictures\Camera Roll, %APPDATA%, ~)
+            // UNC network paths (\\server\share) are resolved asynchronously off the UI thread so
+            // an unreachable server can never freeze wSpot while typing.
+            if ((parsed.Mode == QueryMode.All || parsed.Mode == QueryMode.FilesOnly) && parsed.InnerQuery.Length > 0)
+            {
+                string normalizedCandidate = DirectPathResolver.NormalizeCandidate(parsed.InnerQuery);
+                if (DirectPathResolver.IsUncPath(normalizedCandidate))
+                {
+                    StatusMessage = $"Checking network path: {normalizedCandidate}...";
+                    ReplaceResults(new List<RankedResult>(), selectFirst: false);
+                    _ = ResolveUncPathAsync(parsed.InnerQuery, _searchCts.Token);
+                    return;
+                }
+
+                if (DirectPathResolver.TryResolve(parsed.InnerQuery, out AppEntry? directPathEntry, out string? missingPath) &&
+                    directPathEntry is not null)
+                {
+                    StatusMessage = directPathEntry.Kind == ResultKind.Folder
+                        ? $"Direct path • Enter to open folder: {directPathEntry.TargetPath}"
+                        : $"Direct path • Enter to open: {directPathEntry.TargetPath}";
+                    ReplaceResults(new List<RankedResult> { new RankedResult(directPathEntry, 120_000, null) }, selectFirst: true);
+                    return;
+                }
+
+                if (missingPath is not null)
+                {
+                    StatusMessage = $"Path not found: {missingPath}";
+                    ReplaceResults(new List<RankedResult>(), selectFirst: false);
+                    return;
+                }
+            }
+
+            if (parsed.Mode == QueryMode.SettingsOnly)
+            {
+                StatusMessage = "Settings & Toggles • Type to filter (e.g. s wifi, s dark, s bt)";
+            }
+
+            var directCommands = parsed.Mode == QueryMode.All ? GetAiCommands(query) : new List<AppEntry>();
+            if (directCommands.Count > 0)
+            {
+                var directRanked = directCommands.Select(c => new RankedResult(c, 100_000, null)).ToList();
+                ReplaceResults(directRanked, selectFirst: true);
+                return;
+            }
+
+            AppEntry? aiEntry = null;
+            if (parsed.Mode == QueryMode.All && _aiService.IsAiAvailable)
+            {
+                aiEntry = _aiService.CreateAiEntry(query, turnCount: InlineAi.Messages.Count / 2);
+            }
+
+            string rankQuery = parsed.Mode == QueryMode.All ? query : parsed.InnerQuery;
             List<RankedResult> ranked = ResultRanker.Rank(
-                query, _allApps, _commands, _fileCandidates, keepUnmatchedFiles, _usage, DateTime.UtcNow);
+                rankQuery, _allApps, _commands, _fileCandidates, keepUnmatchedFiles, _usage, DateTime.UtcNow, aiEntry, parsed.Mode);
+
+            // Quick prefix helpers (f / a / s / w / cb / =)
+            if (parsed.Mode == QueryMode.All)
+            {
+                StatusMessage = _pendingConfirmKey is null ? _engineNote : StatusMessage;
+            }
 
             ReplaceResults(ranked, selectFirst: true);
+        }
+
+        private void ShowOpenWindowResults(string filter)
+        {
+            List<OpenWindowInfo> windows = OpenWindowsProvider?.Invoke()
+                ?? WindowSwitcherService.GetOpenWindows(SelfWindowHandleProvider?.Invoke());
+
+            var rows = new List<RankedResult>();
+            foreach (var win in windows)
+            {
+                int score = 100;
+                int[]? indices = null;
+
+                if (filter.Length > 0)
+                {
+                    int? titleScore = FuzzyMatcher.Score(filter, win.Title);
+                    int? procScore = string.IsNullOrEmpty(win.ProcessName) ? null : FuzzyMatcher.Score(filter, win.ProcessName);
+                    int best = Math.Max(titleScore ?? -1, procScore ?? -1);
+                    if (best < ResultRanker.MinFuzzyScore) continue;
+                    score = best;
+                    indices = titleScore.HasValue ? FuzzyMatcher.MatchedIndices(filter, win.Title) : null;
+                }
+
+                var entry = new AppEntry
+                {
+                    Kind = ResultKind.Window,
+                    Name = win.Title,
+                    Description = string.IsNullOrWhiteSpace(win.ProcessName) ? "Open window • Enter to switch" : $"{win.ProcessName} • Enter to switch",
+                    TargetPath = win.Handle.ToString(),
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        WindowSwitcherService.SwitchTo(win.Handle);
+                        return null;
+                    }
+                };
+                rows.Add(new RankedResult(entry, score, indices));
+            }
+
+            StatusMessage = rows.Count == 0
+                ? (filter.Length == 0 ? "No open windows found." : $"No open windows match \"{filter}\".")
+                : $"{rows.Count} open window(s) • Enter to bring to front";
+
+            ReplaceResults(rows.OrderByDescending(r => r.Score).Take(20).ToList(), selectFirst: true);
+        }
+
+        private void ShowClipboardResults(string filter)
+        {
+            var clips = _clipboardHistory.GetClips(filter);
+            var rows = new List<RankedResult>();
+
+            foreach (var clip in clips.Take(25))
+            {
+                string preview = clip.Text.Replace("\r\n", " ↵ ").Replace("\n", " ↵ ").Replace("\r", " ↵ ").Trim();
+                if (preview.Length > 120)
+                    preview = preview.Substring(0, 117) + "...";
+
+                string captured = clip.Text;
+                var entry = new AppEntry
+                {
+                    Kind = ResultKind.Clipboard,
+                    Name = preview,
+                    Description = $"Copied {clip.CopiedAt:HH:mm:ss} • {clip.Text.Length} chars • Enter to copy",
+                    TargetPath = string.Empty,
+                    TrackUsage = false,
+                    Run = () => CopyResult(captured)
+                };
+                rows.Add(new RankedResult(entry, 100, null));
+            }
+
+            if (_clipboardHistory.Count > 0 && filter.Length == 0)
+            {
+                rows.Add(new RankedResult(new AppEntry
+                {
+                    Kind = ResultKind.Command,
+                    Name = "Clear clipboard history",
+                    Description = $"Removes {_clipboardHistory.Count} saved clip(s) from memory",
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        _clipboardHistory.Clear();
+                        StatusMessage = "Clipboard history cleared.";
+                        return null;
+                    }
+                }, 1, null));
+            }
+
+            StatusMessage = clips.Count == 0
+                ? (filter.Length == 0 ? "Clipboard history is empty. Copy some text and press cb again." : $"No saved clips match \"{filter}\".")
+                : "In-memory only (not saved to disk) • Enter to copy selected clip";
+
+            ReplaceResults(rows, selectFirst: true);
+        }
+
+        private async Task ResolveUncPathAsync(string rawQuery, CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(120, token);
+                var (ok, entry, missing) = await Task.Run(() =>
+                {
+                    bool found = DirectPathResolver.TryResolve(rawQuery, out AppEntry? resolved, out string? miss);
+                    return (found, resolved, miss);
+                }, token);
+
+                token.ThrowIfCancellationRequested();
+
+                if (ok && entry is not null)
+                {
+                    StatusMessage = entry.Kind == ResultKind.Folder
+                        ? $"Direct path • Enter to open folder: {entry.TargetPath}"
+                        : $"Direct path • Enter to open: {entry.TargetPath}";
+                    ReplaceResults(new List<RankedResult> { new RankedResult(entry, 120_000, null) }, selectFirst: true);
+                }
+                else if (missing is not null)
+                {
+                    StatusMessage = $"Network path not found or unreachable: {missing}";
+                    ReplaceResults(new List<RankedResult>(), selectFirst: false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Newer keystroke cancelled this lookup.
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Could not check network path: {ex.Message}";
+            }
+        }
+
+        private List<AppEntry> GetAiCommands(string query)
+        {
+            var list = new List<AppEntry>();
+            string lower = query.Trim().ToLowerInvariant();
+
+            if (lower.Equals("ai", StringComparison.OrdinalIgnoreCase) ||
+                lower.Equals("chat", StringComparison.OrdinalIgnoreCase) ||
+                lower.StartsWith("ai-chat", StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(new AppEntry
+                {
+                    Kind = ResultKind.Command,
+                    Name = "Open Inline AI Assistant",
+                    Description = "Ask Gemini or local Ollama right inside wSpot (same as typing '? ')",
+                    KeepOpenAfterRun = true,
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        OpenInlineMode(ActivePanelMode.Ai);
+                        return null;
+                    }
+                });
+            }
+
+            if (lower.StartsWith("ai-key"))
+            {
+                string keyPart = query.Trim().Length > 6 ? query.Trim().Substring(6).Trim() : string.Empty;
+                if (!string.IsNullOrEmpty(keyPart))
+                {
+                    string masked = keyPart.Length > 10
+                        ? $"{keyPart.Substring(0, 4)}•••{keyPart.Substring(keyPart.Length - 3)}"
+                        : "••••••";
+                    list.Add(new AppEntry
+                    {
+                        Kind = ResultKind.Command,
+                        Name = $"Save Gemini API Key ({masked})",
+                        Description = "Press Enter to encrypt and save this API key locally (DPAPI)",
+                        TrackUsage = false,
+                        Run = () =>
+                        {
+                            _database.SetSetting("gemini_api_key", keyPart);
+                            _aiService.GeminiApiKey = keyPart;
+                            InlineAi.SyncProviderState();
+                            StatusMessage = "Gemini API key saved securely (DPAPI)! Cloud AI active with local Ollama backup.";
+                            SearchText = string.Empty;
+                            return null;
+                        }
+                    });
+                }
+                else
+                {
+                    string statusDesc = !string.IsNullOrWhiteSpace(_aiService.GeminiApiKey)
+                        ? "API key is configured. Type 'ai-key <new-key>' to change it."
+                        : "Type 'ai-key <YOUR_KEY>' to configure your free Gemini API key.";
+                    list.Add(new AppEntry
+                    {
+                        Kind = ResultKind.Command,
+                        Name = "Set Gemini API Key",
+                        Description = statusDesc,
+                        TrackUsage = false,
+                        Run = () =>
+                        {
+                            StatusMessage = "Type 'ai-key YOUR_API_KEY' in the search bar and press Enter.";
+                            return null;
+                        }
+                    });
+                }
+            }
+
+            if (lower.StartsWith("ai-model") || lower.StartsWith("ai-provider"))
+            {
+                list.Add(new AppEntry
+                {
+                    Kind = ResultKind.Command,
+                    Name = "Switch AI to: Auto (Gemini Cloud + Ollama Local Backup)",
+                    Description = _aiService.Provider == AiProvider.Auto ? "[ACTIVE] Uses Gemini online, falls back to Ollama" : "Uses Gemini online, falls back to Ollama",
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        _aiService.Provider = AiProvider.Auto;
+                        _database.SetSetting("ai_provider", "Auto");
+                        InlineAi.SyncProviderState();
+                        StatusMessage = "AI mode set to Auto (Gemini Cloud with Ollama backup).";
+                        SearchText = string.Empty;
+                        return null;
+                    }
+                });
+
+                foreach (var gem in AiService.GeminiModelCatalog)
+                {
+                    bool isActive = _aiService.Provider == AiProvider.Gemini &&
+                        string.Equals(_aiService.GeminiModelName, gem.Id, StringComparison.OrdinalIgnoreCase);
+                    var captured = gem;
+                    list.Add(new AppEntry
+                    {
+                        Kind = ResultKind.Command,
+                        Name = $"Switch AI to: {captured.DisplayName} (Cloud)",
+                        Description = isActive ? $"[ACTIVE] {captured.Description}" : captured.Description,
+                        TrackUsage = false,
+                        Run = () =>
+                        {
+                            _aiService.Provider = AiProvider.Gemini;
+                            _aiService.GeminiModelName = captured.Id;
+                            _database.SetSetting("ai_provider", "Gemini");
+                            _database.SetSetting("gemini_model", captured.Id);
+                            InlineAi.SyncProviderState();
+                            StatusMessage = $"Switched to {captured.DisplayName}.";
+                            SearchText = string.Empty;
+                            return null;
+                        }
+                    });
+                }
+
+                list.Add(new AppEntry
+                {
+                    Kind = ResultKind.Command,
+                    Name = $"Switch AI to: Ollama ({_aiService.OllamaModelName}) (Local)",
+                    Description = _aiService.Provider == AiProvider.Ollama ? "[ACTIVE] 100% offline, runs entirely on your PC" : "100% offline, runs entirely on your PC",
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        _aiService.Provider = AiProvider.Ollama;
+                        _database.SetSetting("ai_provider", "Ollama");
+                        InlineAi.SyncProviderState();
+                        StatusMessage = $"Switched to local Ollama ({_aiService.OllamaModelName}).";
+                        SearchText = string.Empty;
+                        return null;
+                    }
+                });
+            }
+
+            if (lower.StartsWith("ai-clear") || lower.StartsWith("clear-chat"))
+            {
+                list.Add(new AppEntry
+                {
+                    Kind = ResultKind.Command,
+                    Name = "Clear AI Chat History",
+                    Description = $"Clears {InlineAi.Messages.Count / 2} conversation turn(s) so next prompt starts fresh.",
+                    TrackUsage = false,
+                    Run = () =>
+                    {
+                        InlineAi.ClearChat();
+                        StatusMessage = "AI conversation history cleared.";
+                        SearchText = string.Empty;
+                        return null;
+                    }
+                });
+            }
+
+            return list;
         }
 
         /// <summary>
@@ -335,41 +1006,10 @@ namespace wSpot.ViewModels
 
         private static AppEntry CreateFileEntry(string path)
         {
-            if (Directory.Exists(path))
-                return CreateFolderEntry(path);
-
             string extension = Path.GetExtension(path);
-            bool isLnk = extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase);
-            bool isExe = extension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
 
-            if (isLnk)
-            {
-                string target = path;
-                string args = string.Empty;
-                try
-                {
-                    var (resolvedTarget, arguments) = ShortcutResolver.Resolve(path);
-                    if (!string.IsNullOrWhiteSpace(resolvedTarget))
-                    {
-                        target = resolvedTarget;
-                        args = arguments;
-                    }
-                }
-                catch
-                {
-                    // If COM resolution fails, keeping path as TargetPath works via UseShellExecute
-                }
-
-                return new AppEntry
-                {
-                    Kind = ResultKind.App,
-                    Name = Path.GetFileNameWithoutExtension(path),
-                    TargetPath = target,
-                    Arguments = args
-                };
-            }
-
-            if (isExe)
+            if (extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
             {
                 return new AppEntry
                 {
@@ -387,6 +1027,102 @@ namespace wSpot.ViewModels
             };
         }
 
+        // ----- inline panel keyboard actions -----
+
+        public void HandleEnterKey()
+        {
+            if (IsTerminalMode)
+            {
+                SubmitInlineTerminalCommand();
+                return;
+            }
+
+            if (IsAiMode)
+            {
+                SubmitInlineAiPrompt();
+                return;
+            }
+
+            LaunchSelected();
+        }
+
+        public void HandleCtrlEnterKey()
+        {
+            if (IsTerminalMode)
+            {
+                OpenExternalTerminalFromSearch();
+                return;
+            }
+
+            if (IsAiMode)
+            {
+                OpenAiBrowserFromSearch();
+                return;
+            }
+
+            RevealSelected();
+        }
+
+        public void SubmitInlineTerminalCommand()
+        {
+            ParsedQuery parsed = QueryModeParser.Parse(SearchText);
+            string command = parsed.InnerQuery;
+            if (command.Length == 0) return;
+
+            if (InlineTerminal.IsRunning)
+            {
+                InlineTerminal.StatusText = "A command is still running — press Ctrl+C to stop it.";
+                return;
+            }
+
+            SearchText = "> ";
+            CaretToEndRequested?.Invoke();
+            _ = InlineTerminal.ExecuteCommandAsync(command);
+        }
+
+        public void SubmitInlineAiPrompt()
+        {
+            ParsedQuery parsed = QueryModeParser.Parse(SearchText);
+            string prompt = parsed.InnerQuery;
+            if (prompt.Length == 0) return;
+
+            if (InlineAi.IsBusy)
+            {
+                InlineAi.StatusText = "Still answering — wait or start a new chat with Ctrl+N.";
+                return;
+            }
+
+            SearchText = "? ";
+            CaretToEndRequested?.Invoke();
+            _ = InlineAi.StartNewOrContinueChatAsync(prompt);
+        }
+
+        public void HandleTerminalHistory(int direction)
+        {
+            string? next = direction < 0 ? InlineTerminal.HistoryUpText() : InlineTerminal.HistoryDownText();
+            if (next is null) return;
+            SearchText = "> " + next;
+            CaretToEndRequested?.Invoke();
+        }
+
+        public void OpenExternalTerminalFromSearch()
+        {
+            ParsedQuery parsed = QueryModeParser.Parse(SearchText);
+            string pending = parsed.Mode == QueryMode.Shell ? parsed.InnerQuery : string.Empty;
+            if (InlineTerminal.OpenExternal(pending))
+            {
+                CloseRequested?.Invoke();
+            }
+        }
+
+        public void OpenAiBrowserFromSearch()
+        {
+            ParsedQuery parsed = QueryModeParser.Parse(SearchText);
+            string pending = parsed.Mode == QueryMode.Ai ? parsed.InnerQuery : string.Empty;
+            InlineAi.OpenBrowserForCurrentTopic(pending);
+            CloseRequested?.Invoke();
+        }
+
         // ----- launching -----
 
         private void LaunchSelected()
@@ -395,10 +1131,30 @@ namespace wSpot.ViewModels
 
             AppEntry entry = SelectedResult.Entry;
 
+            // AI row handling: switches cleanly into the inline AI panel below the search bar.
+            if (entry.Kind == ResultKind.AiResponse)
+            {
+                ParsedQuery parsedAi = QueryModeParser.Parse(SearchText);
+                string clean = parsedAi.Mode == QueryMode.Ai
+                    ? parsedAi.InnerQuery
+                    : SearchText.TrimStart('?', ' ').Trim();
+                if (clean.Length == 0) return;
+
+                OpenInlineMode(ActivePanelMode.Ai);
+                _ = InlineAi.StartNewOrContinueChatAsync(clean);
+                return;
+            }
+
             // Restart, Shut down, Sign out and Clear history need a second Enter.
             if (entry.RequiresConfirmation && !IsConfirmed(entry))
             {
                 ArmConfirmation(entry);
+                return;
+            }
+
+            if (entry.RunAsync is not null)
+            {
+                _ = RunAsyncActionAsync(entry);
                 return;
             }
 
@@ -411,7 +1167,37 @@ namespace wSpot.ViewModels
             }
 
             RecordUsage(entry);
-            CloseRequested?.Invoke();
+            if (!entry.KeepOpenAfterRun)
+                CloseRequested?.Invoke();
+        }
+
+        private async Task RunAsyncActionAsync(AppEntry entry)
+        {
+            if (Interlocked.CompareExchange(ref _isRunningAsyncAction, 1, 0) != 0)
+                return;
+
+            try
+            {
+                StatusMessage = $"Updating {entry.Name}...";
+                (bool success, string message) result = await entry.RunAsync!();
+
+                StatusMessage = result.message;
+                if (result.success)
+                {
+                    RecordUsage(entry);
+                    await RefreshSystemStateAsync();
+                    if (!entry.KeepOpenAfterRun)
+                        CloseRequested?.Invoke();
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Couldn't run \"{entry.Name}\": {ex.Message}";
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isRunningAsyncAction, 0);
+            }
         }
 
         /// <summary>Does whatever the row means. Returns an error message, or null when it worked.</summary>
@@ -456,11 +1242,36 @@ namespace wSpot.ViewModels
         private void RevealSelected()
         {
             if (SelectedResult is null) return;
+            RevealItem(SelectedResult);
+        }
 
-            if (ProcessLauncher.TryReveal(SelectedResult.Entry, out string? error))
+        public void RevealItem(ResultItem? item)
+        {
+            if (item is null) return;
+
+            if (item.Entry.Kind == ResultKind.AiResponse)
+            {
+                ProcessLauncher.TryLaunch(new AppEntry
+                {
+                    Kind = ResultKind.WebSearch,
+                    TargetPath = item.Entry.TargetPath
+                }, out _);
+                CloseRequested?.Invoke();
+                return;
+            }
+
+            if (ProcessLauncher.TryReveal(item.Entry, out string? error))
                 CloseRequested?.Invoke();
             else
                 StatusMessage = error ?? "Couldn't show that item in its folder.";
+        }
+
+        public void CopyPath(ResultItem? item)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Entry.TargetPath)) return;
+
+            CopyToClipboard?.Invoke(item.Entry.TargetPath);
+            StatusMessage = $"Copied path to clipboard: {item.Entry.TargetPath}";
         }
 
         // ----- confirmation for risky commands -----
@@ -509,6 +1320,45 @@ namespace wSpot.ViewModels
 
         // ----- built-in command that needs the database -----
 
+        /// <summary>Replaces the in-memory app list safely after background Start Menu re-indexing.</summary>
+        public void UpdateInstalledApps(List<AppEntry> freshApps)
+        {
+            _allApps = freshApps;
+            if (SearchText.Trim().Length > 0)
+                ShowResults(SearchText.Trim(), keepUnmatchedFiles: true);
+            else
+                ShowSuggestions();
+        }
+
+        private AppEntry CreateOpenSettingsCommand() => new AppEntry
+        {
+            Kind = ResultKind.Command,
+            Name = "wSpot Settings",
+            Description = "Configure hotkey, startup, folders, and AI options",
+            Keywords = "preferences,hotkey,startup,tray,wspot settings,ai settings",
+            TrackUsage = false,
+            Run = () =>
+            {
+                OpenSettingsRequested?.Invoke();
+                return null;
+            }
+        };
+
+        private AppEntry CreateOpenTerminalCommand() => new AppEntry
+        {
+            Kind = ResultKind.Command,
+            Name = "wSpot Terminal",
+            Description = "Persistent inline PowerShell / CMD session with history & hand-off",
+            Keywords = "shell,console,powershell,cmd,terminal,cli",
+            KeepOpenAfterRun = true,
+            TrackUsage = false,
+            Run = () =>
+            {
+                OpenInlineMode(ActivePanelMode.Terminal);
+                return null;
+            }
+        };
+
         private AppEntry CreateClearHistoryCommand() => new AppEntry
         {
             Kind = ResultKind.Command,
@@ -541,6 +1391,11 @@ namespace wSpot.ViewModels
         {
             // On a worker thread, so a slow disk can never slow down typing.
             _ = Task.Run(() => SearchLog.Record(queryLength, appsMilliseconds, filesMilliseconds, engine, resultCount));
+        }
+
+        public void Dispose()
+        {
+            InlineTerminal.Dispose();
         }
 
         private void OnPropertyChanged([CallerMemberName] string? name = null)
