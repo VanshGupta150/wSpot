@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using wSpot.Models;
 
 namespace wSpot.Services
@@ -48,7 +50,8 @@ namespace wSpot.Services
                 Exe("Downloads", "Open your Downloads folder", explorer, "shell:Downloads", keywords: "downloaded files"),
                 Exe("Recycle Bin", "Open the Recycle Bin", explorer, "shell:RecycleBinFolder", keywords: "trash,deleted files"),
                 Exe("Snipping Tool", "Take a screenshot", "ms-screenclip:", keywords: "screenshot,screen capture,snip"),
-                Exe("Windows Update", "Check for updates", "ms-settings:windowsupdate", keywords: "updates,upgrade")
+                Exe("Windows Update", "Check for updates", "ms-settings:windowsupdate", keywords: "updates,upgrade"),
+                Exe("On-Screen Keyboard", "Open the virtual on-screen keyboard", Path.Combine(system, "osk.exe"), keywords: "osk,keyboard,virtual keyboard,on screen keyboard")
             };
         }
 
@@ -85,5 +88,24 @@ namespace wSpot.Services
                 Keywords = keywords,
                 Run = run
             };
+    }
+
+    /// <summary>
+    /// Built-in actions that are a function call rather than a program to start.
+    /// Each returns an error message, or null when it worked (the shape of AppEntry.Run).
+    /// </summary>
+    public static class SystemActions
+    {
+        [DllImport("powrprof.dll", SetLastError = true)]
+        private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
+
+        /// <summary>
+        /// Puts the PC to sleep (not hibernate) on a worker thread so the launcher never freezes.
+        /// </summary>
+        public static string? Sleep()
+        {
+            Task.Run(() => SetSuspendState(false, false, false));
+            return null;
+        }
     }
 }

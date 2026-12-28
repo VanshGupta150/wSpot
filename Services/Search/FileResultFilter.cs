@@ -56,7 +56,12 @@ namespace wSpot.Services
                 if (fullPath.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return true;
             }
 
-            return IsInNoiseFolder(fullPath);
+            int lastSlash = fullPath.LastIndexOf('\\');
+            if (lastSlash < 0) return false;
+
+            // Check only the directory portion so dotfiles (like .gitignore) in normal folders stay searchable.
+            string dirWithSlash = fullPath.Substring(0, lastSlash + 1);
+            return IsInNoiseFolder(dirWithSlash);
         }
 
         /// <summary>
@@ -71,6 +76,15 @@ namespace wSpot.Services
             // Ensure path ends with a backslash so directory paths without trailing
             // slashes (e.g. "C:\...\node_modules") still match segments like "\node_modules\".
             string normalized = path.EndsWith("\\") ? path : path + "\\";
+
+            // Filter hidden/app-internal dot-folders (.vscode, .gemini, .antigravity-ide, .git, .venv, .cache, etc.),
+            // Windows '$' system folders ($WinREAgent, $Recycle.Bin), and temporary profile folders (TEMP.AG.*).
+            if (normalized.Contains(@"\.", StringComparison.Ordinal)
+                || normalized.Contains(@"\$", StringComparison.Ordinal)
+                || normalized.Contains(@"\TEMP.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
 
             foreach (string segment in NoiseFolderSegments)
             {

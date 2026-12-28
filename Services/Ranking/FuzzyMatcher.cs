@@ -44,7 +44,7 @@ namespace wSpot.Services
                 while (targetIndex < target.Length)
                 {
                     char targetChar = target[targetIndex];
-                    bool isMatch = char.ToLowerInvariant(targetChar) == char.ToLowerInvariant(queryChar);
+                    bool isMatch = CharMatches(targetChar, queryChar);
 
                     if (isMatch)
                     {
@@ -68,13 +68,13 @@ namespace wSpot.Services
                         }
 
                         previousWasMatch = true;
-                        previousWasSeparator = !char.IsLetterOrDigit(targetChar);
+                        previousWasSeparator = IsSeparator(targetChar);
                         targetIndex++;
                         break;
                     }
 
                     previousWasMatch = false;
-                    previousWasSeparator = !char.IsLetterOrDigit(targetChar);
+                    previousWasSeparator = IsSeparator(targetChar);
                     targetIndex++;
                 }
 
@@ -103,9 +103,9 @@ namespace wSpot.Services
 
             for (int i = 0; i < query.Length; i++)
             {
-                char wanted = char.ToLowerInvariant(query[i]);
+                char queryChar = query[i];
 
-                while (targetIndex < target.Length && char.ToLowerInvariant(target[targetIndex]) != wanted)
+                while (targetIndex < target.Length && !CharMatches(target[targetIndex], queryChar))
                     targetIndex++;
 
                 if (targetIndex >= target.Length) return null;
@@ -116,5 +116,19 @@ namespace wSpot.Services
 
             return indices;
         }
+
+        private static bool CharMatches(char targetChar, char queryChar)
+        {
+            if (char.ToLowerInvariant(targetChar) == char.ToLowerInvariant(queryChar))
+                return true;
+
+            // Separators (spaces, hyphens, underscores) match each other between query and target
+            if (IsSeparator(queryChar) && IsSeparator(targetChar))
+                return true;
+
+            return false;
+        }
+
+        private static bool IsSeparator(char c) => !char.IsLetterOrDigit(c);
     }
 }

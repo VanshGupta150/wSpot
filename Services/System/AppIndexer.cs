@@ -56,7 +56,60 @@ namespace wSpot.Services
                 }
             }
 
+            // Also enumerate Microsoft Store (UWP) apps from shell:AppsFolder
+            try
+            {
+                ScanStoreApps(results, seen);
+            }
+            catch
+            {
+                // Non-fatal: if Store apps cannot be enumerated on this system, classic apps still work
+            }
+
             return results;
+        }
+
+        private static void ScanStoreApps(List<AppEntry> results, HashSet<string> seen)
+        {
+            Type? shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType == null) return;
+
+            dynamic? shell = Activator.CreateInstance(shellType);
+            if (shell == null) return;
+
+            dynamic? folder = shell.NameSpace("shell:AppsFolder");
+            if (folder == null) return;
+
+            foreach (dynamic item in folder.Items())
+            {
+                try
+                {
+                    string name = item.Name;
+                    string path = item.Path;
+
+                    if (string.IsNullOrWhiteSpace(name) || name.StartsWith("@{", StringComparison.Ordinal))
+                        continue;
+
+                    // Only UWP / Store apps have an AppUserModelID containing '!'
+                    // Classic apps already have .lnk shortcuts scanned from Start Menu
+                    if (string.IsNullOrWhiteSpace(path) || !path.Contains("!"))
+                        continue;
+
+                    if (!seen.Add(name))
+                        continue;
+
+                    results.Add(new AppEntry
+                    {
+                        Name = name,
+                        TargetPath = @"shell:AppsFolder\" + path,
+                        Arguments = string.Empty
+                    });
+                }
+                catch
+                {
+                    continue;
+                }
+            }
         }
     }
 }

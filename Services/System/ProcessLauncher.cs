@@ -33,12 +33,17 @@ namespace wSpot.Services
 
             try
             {
+                bool isStoreApp = entry.TargetPath.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase);
+
                 var startInfo = new ProcessStartInfo
                 {
-                    FileName = entry.TargetPath,
-                    Arguments = entry.Arguments,
+                    FileName = isStoreApp ? "explorer.exe" : entry.TargetPath,
+                    Arguments = isStoreApp ? entry.TargetPath : entry.Arguments,
                     UseShellExecute = true
                 };
+
+                if (!string.IsNullOrWhiteSpace(entry.WorkingDirectory) && Directory.Exists(entry.WorkingDirectory))
+                    startInfo.WorkingDirectory = entry.WorkingDirectory;
 
                 if (entry.RunHidden)
                     startInfo.WindowStyle = ProcessWindowStyle.Hidden;
@@ -64,6 +69,12 @@ namespace wSpot.Services
             if (entry.Kind != ResultKind.File && entry.Kind != ResultKind.App && entry.Kind != ResultKind.Folder)
             {
                 error = "Only files, folders and apps can be shown in their location.";
+                return false;
+            }
+
+            if (entry.TargetPath.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"\"{entry.Name}\" is a Windows Store app and does not have a folder location.";
                 return false;
             }
 

@@ -26,10 +26,16 @@ namespace wSpot.Services
         Failed
     }
 
-    public sealed record EverythingResult(EverythingStatus Status, IReadOnlyList<string> FilePaths, IReadOnlyList<string> FolderPaths, string Message)
+    public sealed record EverythingResult(
+        EverythingStatus Status,
+        IReadOnlyList<string> FilePaths,
+        IReadOnlyList<string> FolderPaths,
+        string Message,
+        bool UsedIpc = false,
+        string TimingNote = "")
     {
         public static EverythingResult Failure(EverythingStatus status, string message) =>
-            new EverythingResult(status, Array.Empty<string>(), Array.Empty<string>(), message);
+            new EverythingResult(status, Array.Empty<string>(), Array.Empty<string>(), message, false);
     }
 
     /// <summary>
@@ -62,14 +68,57 @@ namespace wSpot.Services
         // Folders that would otherwise flood the "most recently modified" candidates
         // (browser caches, package folders...). FileResultFilter does a second,
         // stricter pass on whatever comes back.
-        private static readonly string[] ServerSideExclusions =
+        // Keep Everything-side exclusions minimal & fast; FileResultFilter handles fine-grained
+        // filtering (.vscode, .gemini, $WinREAgent, TEMP., ProgramData, Program Files, etc.) in RAM.
+        private static readonly string[] ServerSideExclusions = BuildServerSideExclusions();
+
+        private static string[] BuildServerSideExclusions()
         {
-            "!path:AppData",
-            "!path:node_modules",
-            "!path:__pycache__"
-        };
+            string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string windowsExclusion = string.IsNullOrWhiteSpace(windowsDir)
+                ? @"!C:\Windows\"
+                : "!" + windowsDir.TrimEnd('\\', '/') + "\\";
+
+            return new[]
+            {
+                windowsExclusion,
+                @"!\AppData\",
+                @"!\node_modules\"
+            };
+        }
 
         private string? _cachedEsPath;
+        private readonly EverythingIpcClient _ipc = new EverythingIpcClient();
+        private readonly Func<bool> _isEverythingRunning;
+
+        public EverythingClient(Func<bool>? isEverythingRunning = null)
+        {
+            _isEverythingRunning = isEverythingRunning ?? EverythingIpcClient.IsEverythingRunning;
+        }
+
+        /// <summary>True if the Everything IPC window is currently active in this Windows session.</summary>
+        public bool IsEverythingRunning => _isEverythingRunning();
+
+        /// <summary>True if Everything.exe or es.exe appears to be installed on this machine.</summary>
+        public bool IsEverythingInstalled()
+        {
+            if (FindEsExe() is not null) return true;
+
+            string[] programDirs =
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            };
+
+            foreach (string dir in programDirs)
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                if (File.Exists(Path.Combine(dir, "Everything", "Everything.exe")))
+                    return true;
+            }
+
+            return false;
+        }
 
         /// <summary>Full path to es.exe, or null if it can't be found.</summary>
         public string? FindEsExe()
@@ -123,19 +172,56 @@ namespace wSpot.Services
         /// </summary>
         public async Task<EverythingResult> SearchAsync(string query, int maxResults, CancellationToken cancellationToken)
         {
-            string? esPath = FindEsExe();
-            if (esPath is null)
-                return EverythingResult.Failure(EverythingStatus.NotInstalled, "es.exe not found");
-
             List<string> terms = BuildTerms(query);
             if (terms.Count == 0)
                 return new EverythingResult(EverythingStatus.Available, Array.Empty<string>(), Array.Empty<string>(), string.Empty);
 
-            // Run file search and folder search in parallel.
+            // Fast path: query Everything directly in memory via WM_COPYDATA IPC.
+            if (_isEverythingRunning())
+            {
+                int folderLimit = Math.Max(100, maxResults);
+                var swFolder = Stopwatch.StartNew();
+                string folderQuery = BuildIpcQuery(terms, foldersOnly: true);
+                var folderIpc = await _ipc.QueryAsync(folderQuery, folderLimit, cancellationToken).ConfigureAwait(false);
+                swFolder.Stop();
+
+                if (folderIpc.Status == EverythingStatus.Available)
+                {
+                    var swFile = Stopwatch.StartNew();
+                    string fileQuery = BuildIpcQuery(terms, foldersOnly: false);
+                    var fileIpc = await _ipc.QueryAsync(fileQuery, maxResults, cancellationToken).ConfigureAwait(false);
+                    swFile.Stop();
+
+                    return new EverythingResult(
+                        EverythingStatus.Available,
+                        fileIpc.Status == EverythingStatus.Available ? fileIpc.Paths : Array.Empty<string>(),
+                        folderIpc.Paths,
+                        string.Empty,
+                        UsedIpc: true,
+                        TimingNote: $"d{swFolder.ElapsedMilliseconds}-f{swFile.ElapsedMilliseconds}");
+                }
+
+                // If IPC reported Everything stopped, avoid spawning es.exe just to fail with exit code 8.
+                if (folderIpc.Status == EverythingStatus.NotRunning)
+                    return EverythingResult.Failure(EverythingStatus.NotRunning, "Everything isn't running");
+            }
+
+            if (!_isEverythingRunning())
+            {
+                return IsEverythingInstalled()
+                    ? EverythingResult.Failure(EverythingStatus.NotRunning, "Everything isn't running")
+                    : EverythingResult.Failure(EverythingStatus.NotInstalled, "Everything is not installed");
+            }
+
+            string? esPath = FindEsExe();
+            if (esPath is null)
+                return EverythingResult.Failure(EverythingStatus.Failed, "Everything IPC unavailable and es.exe not found");
+
+            // Fallback CLI path: run file search and folder search via es.exe.
             Task<(EverythingStatus Status, List<string> Paths, string Message)> fileTask =
                 RunEsQueryAsync(esPath, terms, maxResults, "/a-d", cancellationToken);
             Task<(EverythingStatus Status, List<string> Paths, string Message)> folderTask =
-                RunEsQueryAsync(esPath, terms, maxResults / 4, "/ad", cancellationToken);
+                RunEsQueryAsync(esPath, terms, Math.Max(75, maxResults), "/ad", cancellationToken);
 
             await Task.WhenAll(fileTask, folderTask).ConfigureAwait(false);
 
@@ -148,10 +234,21 @@ namespace wSpot.Services
                     EverythingStatus.Available,
                     fileResult.Paths,
                     folderResult.Status == EverythingStatus.Available ? folderResult.Paths : Array.Empty<string>(),
-                    string.Empty);
+                    string.Empty,
+                    UsedIpc: false);
 
             // Both failed — report the file query's error.
             return EverythingResult.Failure(fileResult.Status, fileResult.Message);
+        }
+
+        /// <summary>
+        /// Builds the Everything search string for direct IPC queries, matching the CLI filter
+        /// behavior (files-only vs folders-only + noise exclusions + typed search terms).
+        /// </summary>
+        public static string BuildIpcQuery(IReadOnlyList<string> terms, bool foldersOnly)
+        {
+            string scope = foldersOnly ? "folder:" : "file:";
+            return scope + " " + string.Join(" ", ServerSideExclusions) + " " + string.Join(" ", terms);
         }
 
         private async Task<(EverythingStatus Status, List<string> Paths, string Message)> RunEsQueryAsync(

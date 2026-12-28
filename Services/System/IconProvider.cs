@@ -48,11 +48,40 @@ namespace wSpot.Services
                 ? "folder"
                 : (HasOwnIcon(path) ? path : "ext:" + Path.GetExtension(path));
 
-            return _cache.GetOrAdd(key, _ => Task.Run(() => Extract(path, entry.Kind == ResultKind.Folder)));
+            return GetOrLoadCached(key, () => Extract(path, entry.Kind == ResultKind.Folder));
+        }
+
+        public Task<ImageSource?> LoadForPathAsync(string path, bool isFolder)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return Task.FromResult<ImageSource?>(null);
+
+            string key = isFolder
+                ? "folder"
+                : (HasOwnIcon(path) ? path : "ext:" + Path.GetExtension(path));
+
+            return GetOrLoadCached(key, () => Extract(path, isFolder));
+        }
+
+        private Task<ImageSource?> GetOrLoadCached(string key, Func<ImageSource?> loader)
+        {
+            var task = _cache.GetOrAdd(key, _ => Task.Run(loader));
+
+            // Never permanently cache a transient null extraction failure (e.g. early shell startup).
+            if (task.IsCompleted && task.Result is null)
+            {
+                _cache.TryRemove(key, out _);
+                task = _cache.GetOrAdd(key, _ => Task.Run(loader));
+            }
+
+            return task;
         }
 
         private static bool HasOwnIcon(string path)
         {
+            if (path.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+
             string extension = Path.GetExtension(path);
 
             foreach (string own in OwnIconExtensions)
@@ -66,6 +95,11 @@ namespace wSpot.Services
 
         private static ImageSource? Extract(string path, bool isFolder)
         {
+            if (path.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase))
+            {
+                return ExtractStoreAppIcon(path);
+            }
+
             IntPtr iconHandle = IntPtr.Zero;
 
             try
@@ -77,6 +111,30 @@ namespace wSpot.Services
 
                 if (isFolder)
                 {
+                    string realFolder = Directory.Exists(path)
+                        ? path
+                        : Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+                    // 1. Try real folder first (gives the crisp native Windows folder icon reliably).
+                    if (Directory.Exists(realFolder))
+                    {
+                        var realInfo = new SHFILEINFO();
+                        IntPtr realRes = SHGetFileInfo(realFolder, 0, ref realInfo, (uint)Marshal.SizeOf<SHFILEINFO>(), SHGFI_ICON | SHGFI_LARGEICON);
+                        if (realRes != IntPtr.Zero && realInfo.hIcon != IntPtr.Zero)
+                        {
+                            iconHandle = realInfo.hIcon;
+                            BitmapSource bmp = Imaging.CreateBitmapSourceFromHIcon(
+                                iconHandle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                            bmp.Freeze();
+                            return bmp;
+                        }
+
+                        var fallbackBmp = ExtractStoreAppIcon(realFolder);
+                        if (fallbackBmp is not null)
+                            return fallbackBmp;
+                    }
+
+                    // 2. Fallback to virtual folder attribute lookup.
                     flags |= SHGFI_USEFILEATTRIBUTES;
                     attributes = FILE_ATTRIBUTE_DIRECTORY;
                     lookup = "dummyFolder";
@@ -161,5 +219,64 @@ namespace wSpot.Services
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        private static extern void SHCreateItemFromParsingName(
+            [In, MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+            [In] IntPtr pbc,
+            [In, MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+            [Out, MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+        [ComImport]
+        [Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellItemImageFactory
+        {
+            [PreserveSig]
+            int GetImage([In, MarshalAs(UnmanagedType.Struct)] SIZE size, [In] int flags, [Out] out IntPtr phbm);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SIZE
+        {
+            public int cx;
+            public int cy;
+            public SIZE(int cx, int cy) { this.cx = cx; this.cy = cy; }
+        }
+
+        private static ImageSource? ExtractStoreAppIcon(string path)
+        {
+            try
+            {
+                var factoryGuid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+                SHCreateItemFromParsingName(path, IntPtr.Zero, factoryGuid, out object factoryObj);
+                if (factoryObj is IShellItemImageFactory factory)
+                {
+                    if (factory.GetImage(new SIZE(32, 32), 0, out IntPtr hBitmap) == 0 && hBitmap != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            BitmapSource bitmap = Imaging.CreateBitmapSourceFromHBitmap(
+                                hBitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                            bitmap.Freeze();
+                            return bitmap;
+                        }
+                        finally
+                        {
+                            DeleteObject(hBitmap);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fallback to null; WPF automatically displays default application glyph
+            }
+
+            return null;
+        }
     }
 }

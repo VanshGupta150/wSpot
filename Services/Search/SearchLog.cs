@@ -13,7 +13,7 @@ namespace wSpot.Services
     ///
     /// apps_ms  = keystroke until the first list (apps and commands) is on its way to the screen
     /// files_ms = keystroke until the list including files is ready. That includes the
-    ///            deliberate 120 ms typing pause, so subtract it to get the engine's own time.
+    ///            deliberate 35 ms typing pause, so subtract it to get the engine's own time.
     ///
     /// Only the LENGTH of what was typed is written, never the text itself, so the log
     /// is safe to attach to a report. It never throws, and starts over when it passes 5 MB.

@@ -20,11 +20,16 @@ namespace wSpot.Services
     /// </summary>
     public class AppDatabase
     {
+        private static readonly HashSet<string> SecretSettingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "gemini_api_key"
+        };
+
         private readonly string _connectionString;
 
-        public AppDatabase()
+        public AppDatabase(string? customDbPath = null)
         {
-            var dbPath = Path.Combine(
+            var dbPath = customDbPath ?? Path.Combine(
                 System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
                 "wSpot", "wspot.db");
 
@@ -32,6 +37,52 @@ namespace wSpot.Services
             _connectionString = $"Data Source={dbPath}";
 
             EnsureSchema();
+            PurgeLeakedApiKeyUsageRows();
+            MigrateLegacyGeminiSettings();
+        }
+
+        private void PurgeLeakedApiKeyUsageRows()
+        {
+            try
+            {
+                using var connection = new SqliteConnection(_connectionString);
+                connection.Open();
+
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "DELETE FROM usage_stats WHERE name LIKE 'Save Gemini API Key:%';";
+                cmd.ExecuteNonQuery();
+            }
+            catch
+            {
+                // Best-effort cleanup; never block app startup.
+            }
+        }
+
+        private void MigrateLegacyGeminiSettings()
+        {
+            try
+            {
+                // Migrate shut-down Gemini models to the active default model.
+                string? currentModel = GetSetting("gemini_model");
+                if (currentModel is not null &&
+                    (currentModel.Equals("gemini-2.0-flash", StringComparison.OrdinalIgnoreCase) ||
+                     currentModel.Equals("gemini-1.5-flash", StringComparison.OrdinalIgnoreCase) ||
+                     currentModel.Equals("gemini-1.5-pro", StringComparison.OrdinalIgnoreCase)))
+                {
+                    SetSetting("gemini_model", AiService.DefaultGeminiModel);
+                }
+
+                // Re-encrypt any legacy plaintext API key with Windows DPAPI.
+                string? rawKey = GetRawSetting("gemini_api_key");
+                if (!string.IsNullOrEmpty(rawKey) && !SecretProtector.IsProtected(rawKey))
+                {
+                    SetRawSetting("gemini_api_key", SecretProtector.Protect(rawKey));
+                }
+            }
+            catch
+            {
+                // Best-effort migration; never block app startup.
+            }
         }
 
         private void EnsureSchema()
@@ -72,6 +123,18 @@ namespace wSpot.Services
                     );
                     """;
                 createUsage.ExecuteNonQuery();
+            }
+
+            using (var createSettings = connection.CreateCommand())
+            {
+                createSettings.CommandText =
+                    """
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    """;
+                createSettings.ExecuteNonQuery();
             }
         }
 
@@ -210,6 +273,69 @@ namespace wSpot.Services
 
             using var command = connection.CreateCommand();
             command.CommandText = "DELETE FROM usage_stats;";
+            command.ExecuteNonQuery();
+        }
+
+        public string? GetSetting(string key)
+        {
+            string? raw = GetRawSetting(key);
+            if (raw is null || !SecretSettingKeys.Contains(key))
+                return raw;
+
+            if (!SecretProtector.IsProtected(raw))
+            {
+                try { SetRawSetting(key, SecretProtector.Protect(raw)); } catch { }
+                return raw;
+            }
+
+            return SecretProtector.Unprotect(raw);
+        }
+
+        public void SetSetting(string key, string value)
+        {
+            string toStore = SecretSettingKeys.Contains(key) && !string.IsNullOrEmpty(value)
+                ? SecretProtector.Protect(value)
+                : value;
+            SetRawSetting(key, toStore);
+        }
+
+        private string? GetRawSetting(string key)
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT value FROM settings WHERE key = $key;";
+            command.Parameters.AddWithValue("$key", key);
+
+            var result = command.ExecuteScalar();
+            return result as string;
+        }
+
+        private void SetRawSetting(string key, string value)
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO settings (key, value) VALUES ($key, $val)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """;
+            command.Parameters.AddWithValue("$key", key);
+            command.Parameters.AddWithValue("$val", value);
+            command.ExecuteNonQuery();
+        }
+
+        public void RemoveSetting(string key)
+        {
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM settings WHERE key = $key;";
+            command.Parameters.AddWithValue("$key", key);
             command.ExecuteNonQuery();
         }
 

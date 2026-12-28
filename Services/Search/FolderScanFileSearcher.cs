@@ -21,19 +21,27 @@ namespace wSpot.Services
     /// </summary>
     public class FolderScanFileSearcher
     {
-        private const int MaxIndexedFiles = 100_000;
-        private const int MaxFolderDepth = 8;
+        private const int MaxIndexedFiles = 200_000;
+        private const int MaxItemsPerRoot = 40_000; // prevents one huge folder from starving other user folders
         private static readonly TimeSpan RefreshAfter = TimeSpan.FromMinutes(1);
 
         private static readonly EnumerationOptions ScanOptions = new EnumerationOptions
         {
             IgnoreInaccessible = true,
             RecurseSubdirectories = false, // we recurse ourselves so we can skip noise folders
-            AttributesToSkip = FileAttributes.Hidden | FileAttributes.System
+            AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint
         };
 
-        private readonly string[] _roots;
+        private string[] _roots;
+        private readonly string[] _baseRoots;
+        private string[] _excludedPrefixes = Array.Empty<string>();
+        private int _maxFolderDepth = AppSettingsService.DefaultSearchDepth;
         private readonly object _lock = new object();
+
+        public int MaxFolderDepth
+        {
+            get { lock (_lock) return _maxFolderDepth; }
+        }
 
         private (List<string> Files, List<string> Folders)? _index; // finished file and folder paths
         private Task? _buildTask;              // the scan currently running or last run
@@ -41,10 +49,38 @@ namespace wSpot.Services
 
         public FolderScanFileSearcher(IEnumerable<string>? roots = null)
         {
-            _roots = (roots ?? DefaultRoots())
+            _baseRoots = (roots ?? DefaultRoots())
                 .Where(r => !string.IsNullOrWhiteSpace(r) && Directory.Exists(r))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+            _roots = _baseRoots;
+        }
+
+        /// <summary>Updates extra user-configured folders, excluded prefixes, and optional max recursion depth, optionally triggering a background refresh.</summary>
+        public void UpdatePreferences(IReadOnlyList<string> extraFolders, IReadOnlyList<string> excludedFolders, bool warmUp = true, int? maxFolderDepth = null)
+        {
+            string[] mergedRoots = _baseRoots
+                .Concat(extraFolders.Where(r => !string.IsNullOrWhiteSpace(r) && Directory.Exists(r)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            string[] normalizedExclusions = excludedFolders
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(f => f.Trim().TrimEnd('\\', '/') + "\\")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            lock (_lock)
+            {
+                _roots = mergedRoots;
+                _excludedPrefixes = normalizedExclusions;
+                if (maxFolderDepth.HasValue)
+                    _maxFolderDepth = AppSettingsService.ClampSearchDepth(maxFolderDepth.Value);
+                _builtAtUtc = DateTime.MinValue;
+            }
+
+            if (warmUp)
+                EnsureFresh();
         }
 
         /// <summary>Human-readable list of what gets searched, e.g. "Desktop, Documents, Downloads".</summary>
@@ -86,16 +122,20 @@ namespace wSpot.Services
             return await Task.Run(() =>
             {
                 var matchedFiles = Match(index.Files, query, maxResults, cancellationToken);
-                var matchedFolders = Match(index.Folders, query, Math.Max(10, maxResults / 4), cancellationToken);
+                var matchedFolders = Match(index.Folders, query, Math.Max(50, maxResults), cancellationToken);
                 return ((IReadOnlyList<string>)matchedFiles, (IReadOnlyList<string>)matchedFolders);
             }, cancellationToken).ConfigureAwait(false);
         }
 
         private static IEnumerable<string> DefaultRoots()
         {
+            // Ordered by everyday launcher priority so important folders are scanned first.
             yield return Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-            yield return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            yield return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            yield return Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+            yield return Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+            yield return Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
         }
 
         /// <summary>
@@ -125,48 +165,80 @@ namespace wSpot.Services
 
         private (List<string> Files, List<string> Folders) BuildIndex()
         {
+            string[] rootsSnapshot;
+            string[] excludedSnapshot;
+            int maxDepthSnapshot;
+            lock (_lock)
+            {
+                rootsSnapshot = _roots;
+                excludedSnapshot = _excludedPrefixes;
+                maxDepthSnapshot = _maxFolderDepth;
+            }
+
             var files = new List<string>();
             var folders = new List<string>();
 
-            foreach (string root in _roots)
+            foreach (string root in rootsSnapshot)
             {
-                Scan(root, 0, files, folders);
-                if (files.Count + folders.Count >= MaxIndexedFiles) break;
+                if (AppSettingsService.IsExcludedByUser(root, excludedSnapshot))
+                    continue;
+
+                int remainingTotal = MaxIndexedFiles - (files.Count + folders.Count);
+                if (remainingTotal <= 0) break;
+
+                int rootBudget = Math.Min(MaxItemsPerRoot, remainingTotal);
+                int rootCount = 0;
+                Scan(root, root, 0, maxDepthSnapshot, excludedSnapshot, files, folders, ref rootCount, rootBudget);
             }
 
             return (files, folders);
         }
 
-        private static void Scan(string directory, int depth, List<string> files, List<string> folders)
+        private static void Scan(string root, string directory, int depth, int maxFolderDepth, string[] excludedPrefixes, List<string> files, List<string> folders, ref int rootCount, int rootBudget)
         {
             try
             {
                 foreach (string file in Directory.EnumerateFiles(directory, "*", ScanOptions))
                 {
-                    if (FileResultFilter.IsNoise(file)) continue;
+                    if (IsRelativeFileNoise(root, file) || AppSettingsService.IsExcludedByUser(file, excludedPrefixes)) continue;
 
                     files.Add(file);
-                    if (files.Count + folders.Count >= MaxIndexedFiles) return;
+                    if (++rootCount >= rootBudget) return;
                 }
 
-                if (depth >= MaxFolderDepth) return;
+                if (depth >= maxFolderDepth) return;
 
                 foreach (string subfolder in Directory.EnumerateDirectories(directory, "*", ScanOptions))
                 {
-                    // Don't even walk into node_modules, .git, bin\Debug and friends.
-                    if (FileResultFilter.IsInNoiseFolder(subfolder + "\\")) continue;
+                    if (AppSettingsService.IsExcludedByUser(subfolder, excludedPrefixes)) continue;
+
+                    // Check relative to the scanned root so explicit roots (e.g. temp/test or custom paths)
+                    // aren't skipped as a whole, while nested node_modules/.git/.vscode/bin\Debug still are.
+                    string relativeSub = Path.GetRelativePath(root, subfolder);
+                    if (FileResultFilter.IsInNoiseFolder("\\" + relativeSub + "\\")) continue;
 
                     folders.Add(subfolder);
-                    if (files.Count + folders.Count >= MaxIndexedFiles) return;
+                    if (++rootCount >= rootBudget) return;
 
-                    Scan(subfolder, depth + 1, files, folders);
-                    if (files.Count + folders.Count >= MaxIndexedFiles) return;
+                    Scan(root, subfolder, depth + 1, maxFolderDepth, excludedPrefixes, files, folders, ref rootCount, rootBudget);
+                    if (rootCount >= rootBudget) return;
                 }
             }
             catch (Exception)
             {
                 // A folder we can't read (permissions, vanished, path too long...) is skipped.
             }
+        }
+
+        private static bool IsRelativeFileNoise(string root, string filePath)
+        {
+            // Check extension noise (dll, sys, tmp, etc.) on the file name itself.
+            if (FileResultFilter.IsNoise(Path.GetFileName(filePath))) return true;
+
+            string relativeDir = Path.GetDirectoryName(Path.GetRelativePath(root, filePath)) ?? string.Empty;
+            if (relativeDir.Length == 0 || relativeDir == ".") return false;
+
+            return FileResultFilter.IsInNoiseFolder("\\" + relativeDir + "\\");
         }
 
         private static List<string> Match(List<string> index, string query, int maxResults, CancellationToken cancellationToken)
