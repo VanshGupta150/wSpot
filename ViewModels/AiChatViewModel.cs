@@ -461,11 +461,7 @@ namespace wSpot.ViewModels
                     ? $"Local matches shown below (paths not sent to cloud) • Generating answer..."
                     : $"Generating answer using {_aiService.ActiveProviderDescription}...";
 
-                var history = Messages
-                    .Where(m => !m.IsThinking && m != userMsg && m != botMsg)
-                    .Select(m => new ChatMessage(m.Role, m.Content))
-                    .TakeLast(20)
-                    .ToList();
+                var history = BuildHistoryForRequest(Messages, userMsg, botMsg, isCloudRequest: !maySendLocalPaths);
 
                 // Stream tokens into the bubble with ~50 ms UI throttling so Markdown renders smoothly.
                 var streamBuffer = new System.Text.StringBuilder();
@@ -702,6 +698,26 @@ namespace wSpot.ViewModels
             StatusText = "Message copied to clipboard!";
         }
 
+        /// <summary>
+        /// Builds multi-turn chat history for the next AI call. For cloud requests, replaces
+        /// instant local indexer replies (which contain private paths/folder listings) with
+        /// "[local file results]" so local paths never leak into follow-up Gemini calls.
+        /// </summary>
+        public static List<ChatMessage> BuildHistoryForRequest(
+            IEnumerable<AiChatMessageItem> messages,
+            AiChatMessageItem currentUserMsg,
+            AiChatMessageItem currentBotMsg,
+            bool isCloudRequest) =>
+            messages
+                .Where(m => !m.IsThinking && m != currentUserMsg && m != currentBotMsg)
+                .Select(m => new ChatMessage(
+                    m.Role,
+                    isCloudRequest && string.Equals(m.ModelBadge, "wSpot Indexer", StringComparison.OrdinalIgnoreCase)
+                        ? "[local file results]"
+                        : m.Content))
+                .TakeLast(20)
+                .ToList();
+
         public static bool IsLocalLocationQuery(string? prompt)
         {
             if (string.IsNullOrWhiteSpace(prompt)) return false;
@@ -876,7 +892,7 @@ namespace wSpot.ViewModels
 
             if (score == 0) return 0;
 
-            if (!string.IsNullOrWhiteSpace(parentHint))
+            if (score >= 80 && !string.IsNullOrWhiteSpace(parentHint))
             {
                 string compactPath = card.FullPath.Replace(" ", string.Empty).Replace("_", string.Empty).Replace("-", string.Empty);
                 string compactHint = parentHint.Replace(" ", string.Empty).Replace("_", string.Empty).Replace("-", string.Empty);

@@ -26,6 +26,8 @@ namespace wSpot.Services
     {
         public const string DefaultGeminiModel = "gemini-3.8-flash";
         public const string FallbackGeminiModel = "gemini-3.5-flash-lite";
+        public const int AutoGeminiFirstChunkTimeoutSeconds = 30;
+        private const string DefaultGeminiBaseUrl = "https://generativelanguage.googleapis.com";
 
         /// <summary>Single source of truth for supported Gemini cloud models across all menus and fallbacks.</summary>
         public static readonly IReadOnlyList<GeminiModelOption> GeminiModelCatalog = new[]
@@ -41,12 +43,15 @@ namespace wSpot.Services
 
         private const string DefaultOllamaBaseUrl = "http://127.0.0.1:11434";
         private readonly string _ollamaBaseUrl;
+        private readonly string _geminiBaseUrl;
 
         public bool IsOllamaAvailable { get; private set; }
         public string OllamaModelName { get; set; } = "qwen2.5:7b";
         public string GeminiModelName { get; set; } = DefaultGeminiModel;
         public string? GeminiApiKey { get; set; }
         public int TimeoutSeconds { get; set; } = AppSettingsService.DefaultAiTimeoutSeconds;
+        /// <summary>In Auto mode, wait at most this long for Gemini's first chunk before falling back to Ollama.</summary>
+        public TimeSpan AutoGeminiFirstChunkTimeout { get; set; } = TimeSpan.FromSeconds(AutoGeminiFirstChunkTimeoutSeconds);
         public AiProvider Provider { get; set; } = AiProvider.Auto;
         public List<string> AvailableOllamaModels { get; } = new List<string> { "qwen2.5:7b" };
         public List<string> AvailableGeminiModels { get; } = GeminiModelCatalog.Select(m => m.Id).ToList();
@@ -58,11 +63,14 @@ namespace wSpot.Services
             _ => !string.IsNullOrWhiteSpace(GeminiApiKey) ? GeminiModelName : OllamaModelName
         };
 
-        public AiService(string? ollamaBaseUrl = null)
+        public AiService(string? ollamaBaseUrl = null, string? geminiBaseUrl = null)
         {
             _ollamaBaseUrl = string.IsNullOrWhiteSpace(ollamaBaseUrl)
                 ? DefaultOllamaBaseUrl
                 : ollamaBaseUrl.TrimEnd('/');
+            _geminiBaseUrl = string.IsNullOrWhiteSpace(geminiBaseUrl)
+                ? DefaultGeminiBaseUrl
+                : geminiBaseUrl.TrimEnd('/');
             GeminiApiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
         }
 
@@ -187,10 +195,21 @@ namespace wSpot.Services
             // 3. Auto mode ("Gemini Cloud + Ollama Backup")
             if (!string.IsNullOrWhiteSpace(GeminiApiKey))
             {
+                // Apply the shorter 30 s first-chunk limit ONLY if Ollama is actually reachable
+                // right now (don't rely on the cached startup flag). Otherwise give Gemini the full timeout.
+                bool ollamaLive = await ProbeOllamaReachableAsync(ct);
+                TimeSpan? firstChunkLimit = ollamaLive ? AutoGeminiFirstChunkTimeout : null;
+
                 try
                 {
                     onProviderResolved?.Invoke($"Gemini {GeminiModelName}");
-                    string answer = await QueryGeminiAsync(cleanPrompt, history, onDelta, ct, onProviderResolved);
+                    string answer = await QueryGeminiAsync(
+                        cleanPrompt,
+                        history,
+                        onDelta,
+                        ct,
+                        onProviderResolved,
+                        firstChunkTimeout: firstChunkLimit);
                     return (answer, $"Gemini {GeminiModelName}");
                 }
                 catch (Exception geminiEx) when (geminiEx is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -232,6 +251,32 @@ namespace wSpot.Services
             catch (Exception ex)
             {
                 return ($"Local Ollama error: {ex.Message}. Make sure Ollama is running or add a Gemini API key.", "None");
+            }
+        }
+
+        /// <summary>
+        /// Fast live check against the configured Ollama endpoint so Auto mode decides
+        /// whether a reachable local backup exists right now (updates IsOllamaAvailable).
+        /// </summary>
+        public async Task<bool> ProbeOllamaReachableAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                using var response = await HttpClient.GetAsync($"{_ollamaBaseUrl}/api/tags", probeCts.Token);
+                bool ok = response.IsSuccessStatusCode;
+                IsOllamaAvailable = ok;
+                return ok;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                IsOllamaAvailable = false;
+                return false;
             }
         }
 
@@ -336,7 +381,13 @@ namespace wSpot.Services
             }
         }
 
-        private async Task<string> QueryGeminiAsync(string prompt, IReadOnlyList<ChatMessage>? history, Action<string>? onDelta, CancellationToken ct, Action<string>? onProviderResolved = null)
+        private async Task<string> QueryGeminiAsync(
+            string prompt,
+            IReadOnlyList<ChatMessage>? history,
+            Action<string>? onDelta,
+            CancellationToken ct,
+            Action<string>? onProviderResolved = null,
+            TimeSpan? firstChunkTimeout = null)
         {
             if (string.IsNullOrWhiteSpace(GeminiApiKey))
                 throw new InvalidOperationException("Gemini API key is not set. Type 'ai-key <your_key>' to configure.");
@@ -351,8 +402,8 @@ namespace wSpot.Services
             bool shouldStream = onDelta is not null;
             // Send the API key in the x-goog-api-key header rather than the URL query string.
             string BuildUrl(string model) => shouldStream
-                ? $"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
-                : $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
+                ? $"{_geminiBaseUrl}/v1beta/models/{model}:streamGenerateContent?alt=sse"
+                : $"{_geminiBaseUrl}/v1beta/models/{model}:generateContent";
 
             HttpRequestMessage BuildRequest(string model, string body)
             {
@@ -395,9 +446,13 @@ namespace wSpot.Services
 
             int timeoutSec = AppSettingsService.ClampTimeout(TimeoutSeconds);
             TimeSpan idleTimeout = TimeSpan.FromSeconds(timeoutSec);
+            TimeSpan initialTimeout = firstChunkTimeout.HasValue && firstChunkTimeout.Value < idleTimeout
+                ? firstChunkTimeout.Value
+                : idleTimeout;
             string jsonContent = JsonSerializer.Serialize(payload);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(idleTimeout);
+            timeoutCts.CancelAfter(initialTimeout);
+            bool gotFirstChunk = false;
 
             try
             {
@@ -449,8 +504,11 @@ namespace wSpot.Services
                         string? line;
                         while ((line = await reader.ReadLineAsync(timeoutCts.Token)) is not null)
                         {
-                            // Reset idle timeout on every streamed line so long replies aren't cut off.
-                            timeoutCts.CancelAfter(idleTimeout);
+                            // Keep the shorter first-chunk deadline active until real text arrives,
+                            // then switch to the full idle timeout between subsequent chunks.
+                            if (gotFirstChunk)
+                                timeoutCts.CancelAfter(idleTimeout);
+
                             if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
                             string json = line.Substring(5).Trim();
                             if (string.IsNullOrWhiteSpace(json) || json == "[DONE]") continue;
@@ -459,6 +517,8 @@ namespace wSpot.Services
                             string? chunk = ExtractGeminiText(doc.RootElement);
                             if (!string.IsNullOrEmpty(chunk))
                             {
+                                gotFirstChunk = true;
+                                timeoutCts.CancelAfter(idleTimeout);
                                 sb.Append(chunk);
                                 onDelta!(chunk);
                             }
@@ -476,7 +536,9 @@ namespace wSpot.Services
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new TimeoutException($"Gemini timed out after {timeoutSec}s with no new output.");
+                TimeSpan hitTimeout = gotFirstChunk ? idleTimeout : initialTimeout;
+                double waitedSec = hitTimeout.TotalSeconds;
+                throw new TimeoutException($"Gemini timed out after {(waitedSec >= 1 ? $"{Math.Round(waitedSec)}s" : $"{hitTimeout.TotalMilliseconds:0}ms")} with no new output.");
             }
         }
 

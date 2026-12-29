@@ -171,6 +171,46 @@ namespace wSpot.Tests
             Assert.True(sExact > sProject);
             Assert.True(sProject > sFxml);
             Assert.True(sFxml < 60);
+
+            // Weak mid-word/extension matches under Sem 5 (e.g. App.xaml containing "ml")
+            // must NOT receive the +500 parent-folder boost.
+            var appXaml = new LocalItemCard { Name = "App.xaml", FullPath = @"D:\Sem 5\SE\Project - Github\wSpot\App.xaml", IsFolder = false };
+            int sAppXaml = AiChatViewModel.ScoreLocalCard(appXaml, "ML", "sem 5");
+            Assert.True(sAppXaml < 60, $"Expected App.xaml score < 60, got {sAppXaml}");
+        }
+
+        [Fact]
+        public async Task StartNewOrContinueChatAsync_WhenLocalFolderFound_ExcludesAppXamlUnderSem5()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), $"wspot_ai_xaml_{Guid.NewGuid():N}");
+            string semDir = Path.Combine(tempRoot, "Sem 5");
+            string mlDir = Path.Combine(semDir, "ML");
+            string projDir = Path.Combine(semDir, "SE", "wSpot");
+            Directory.CreateDirectory(mlDir);
+            Directory.CreateDirectory(projDir);
+            File.WriteAllText(Path.Combine(projDir, "App.xaml"), "<Application />");
+
+            var (db, tempDb) = CreateIsolatedDb();
+            try
+            {
+                var aiService = new AiService("http://127.0.0.1:1") { Provider = AiProvider.Ollama, GeminiApiKey = null };
+                var fileSearch = new FileSearchService(
+                    new EverythingClient(isEverythingRunning: () => false),
+                    new FolderScanFileSearcher(new[] { tempRoot }));
+                var vm = new AiChatViewModel(aiService, db, fileSearch, autoWarmUp: false);
+
+                await vm.StartNewOrContinueChatAsync("what is the ml folder in sem 5");
+
+                var botMsg = vm.Messages.Last();
+                Assert.Contains(botMsg.AttachedItems, c => string.Equals(c.FullPath, mlDir, StringComparison.OrdinalIgnoreCase));
+                Assert.DoesNotContain(botMsg.AttachedItems, c => c.Name.Equals("App.xaml", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+                try { if (File.Exists(tempDb)) File.Delete(tempDb); } catch { }
+            }
         }
 
         [Fact]
@@ -371,6 +411,72 @@ namespace wSpot.Tests
                 var row = vm.Results[0];
                 Assert.False(row.Entry.TrackUsage);
                 Assert.DoesNotContain(fakeKey, row.Name);
+            }
+            finally
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task StartNewOrContinueChatAsync_FollowUpToGemini_RedactsIndexerPathsFromHistory()
+        {
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            int gemPort = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            string? capturedBody = null;
+            using var gemListener = new System.Net.HttpListener();
+            gemListener.Prefixes.Add($"http://127.0.0.1:{gemPort}/");
+            gemListener.Start();
+
+            var gemTask = Task.Run(async () =>
+            {
+                var ctx = await gemListener.GetContextAsync();
+                using (var reader = new StreamReader(ctx.Request.InputStream, System.Text.Encoding.UTF8))
+                    capturedBody = await reader.ReadToEndAsync();
+
+                ctx.Response.ContentType = "text/event-stream";
+                byte[] sse = System.Text.Encoding.UTF8.GetBytes(
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Got it!\"}]}}]}\n\n");
+                await ctx.Response.OutputStream.WriteAsync(sse);
+                ctx.Response.Close();
+            });
+
+            var (db, tempPath) = CreateIsolatedDb();
+            try
+            {
+                var aiService = new AiService("http://127.0.0.1:1", $"http://127.0.0.1:{gemPort}")
+                {
+                    Provider = AiProvider.Gemini,
+                    GeminiApiKey = "TEST_KEY_NO_PATHS"
+                };
+                var vm = new AiChatViewModel(aiService, db, autoWarmUp: false);
+
+                // Seed a previous instant indexer turn containing private local file paths & folder listing.
+                vm.Messages.Add(new AiChatMessageItem { Role = "user", Content = "where is my secrets folder" });
+                vm.Messages.Add(new AiChatMessageItem
+                {
+                    Role = "assistant",
+                    ModelBadge = "wSpot Indexer",
+                    Content = "Found **`D:\\Private\\Secrets`** (1 item):\n\n- `passwords.txt`"
+                });
+
+                // Follow-up request goes to cloud Gemini: must redact the indexer reply!
+                await vm.StartNewOrContinueChatAsync("thanks, summarize what I should do next");
+                await gemTask;
+
+                Assert.NotNull(capturedBody);
+                Assert.Contains("[local file results]", capturedBody);
+                Assert.DoesNotContain(@"Private", capturedBody, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("passwords.txt", capturedBody, StringComparison.OrdinalIgnoreCase);
+
+                // Confirm local Ollama history still keeps full indexer details.
+                var localHistory = AiChatViewModel.BuildHistoryForRequest(
+                    vm.Messages, vm.Messages[^2], vm.Messages[^1], isCloudRequest: false);
+                Assert.Contains(localHistory, m => m.Content.Contains("passwords.txt"));
             }
             finally
             {
