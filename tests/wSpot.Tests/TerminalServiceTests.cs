@@ -219,9 +219,151 @@ namespace wSpot.Tests
 
             int lineCount = res.Output.Split('\n').Length;
             Assert.Equal(TerminalService.MaxTranscriptLines, lineCount);
+            Assert.StartsWith("... (", res.Output);
+            Assert.Contains("older lines trimmed)", res.Output);
             Assert.Contains("L-6200", res.Output);
             Assert.DoesNotContain("L-1\r", res.Output);
             Assert.DoesNotContain("L-1\n", res.Output);
+        }
+
+        [Fact]
+        public async Task TerminalService_PowerShell_UnclosedQuoteAndTrailingPipe_DoNotHang_AndPreserveState()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "wspot_psb64_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var terminal = new TerminalService();
+                terminal.SetShell(ShellKind.PowerShell);
+
+                var badQuote = await terminal.RunAsync("echo \"abc", ct: cts.Token);
+                Assert.NotEqual(0, badQuote.ExitCode);
+                Assert.False(string.IsNullOrWhiteSpace(badQuote.Output));
+
+                var badPipe = await terminal.RunAsync("Get-ChildItem |", ct: cts.Token);
+                Assert.NotEqual(0, badPipe.ExitCode);
+                Assert.False(string.IsNullOrWhiteSpace(badPipe.Output));
+
+                var setVar = await terminal.RunAsync($"Set-Location -LiteralPath '{tempDir}'; $wsVal = 42", ct: cts.Token);
+                Assert.Equal(0, setVar.ExitCode);
+                Assert.Equal(tempDir, terminal.CurrentDirectory, ignoreCase: true);
+
+                var readVar = await terminal.RunAsync("Write-Output \"VAL=$wsVal\"", ct: cts.Token);
+                Assert.Equal(0, readVar.ExitCode);
+                Assert.Contains("VAL=42", readVar.Output);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task TerminalService_Cmd_InFolderNamedRAndD_PreservesCwdAndExitCode()
+        {
+            string rdDir = Path.Combine(Path.GetTempPath(), "wspot_R&D_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(rdDir);
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var terminal = new TerminalService();
+                terminal.SetShell(ShellKind.Cmd);
+                terminal.SetWorkingDirectory(rdDir);
+
+                var okRes = await terminal.RunAsync("echo rd-ok", ct: cts.Token);
+                Assert.Equal(0, okRes.ExitCode);
+                Assert.Contains("rd-ok", okRes.Output);
+                Assert.Equal(rdDir, terminal.CurrentDirectory, ignoreCase: true);
+
+                var errRes = await terminal.RunAsync("cmd /c exit 7", ct: cts.Token);
+                Assert.Equal(7, errRes.ExitCode);
+                Assert.Equal(rdDir, terminal.CurrentDirectory, ignoreCase: true);
+            }
+            finally
+            {
+                try { Directory.Delete(rdDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void TerminalService_BuildExternalTerminalStartInfo_HandlesDriveRootsBackslashesSpacesAndEncodedCommand()
+        {
+            string tempWithSpaces = @"C:\Users\Test User\Temp Folder\wspot transcript.txt";
+
+            // PowerShell via Windows Terminal at drive root D:\
+            var psWt = TerminalService.BuildExternalTerminalStartInfo(
+                ShellKind.PowerShell, @"D:\", tempWithSpaces, "echo hi; echo \"bye\"", @"C:\wt\wt.exe");
+            Assert.False(psWt.UseShellExecute);
+            Assert.Equal(@"C:\wt\wt.exe", psWt.FileName);
+            Assert.Contains("-d", psWt.ArgumentList);
+            Assert.Contains(@"D:\", psWt.ArgumentList);
+            Assert.Contains("-EncodedCommand", psWt.ArgumentList);
+
+            string encoded = psWt.ArgumentList[^1];
+            string decoded = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+            Assert.Contains(tempWithSpaces, decoded);
+            Assert.Contains(@"Set-Location -LiteralPath 'D:\'", decoded);
+            Assert.Contains("echo hi; echo \"bye\"", decoded);
+
+            // CMD via Windows Terminal with launcher .cmd script (handles ; & quotes & spaces cleanly)
+            string cmdScript = @"C:\Users\Test User\Temp Folder\wspot_launch.cmd";
+            var cmdScriptWt = TerminalService.BuildExternalTerminalStartInfo(
+                ShellKind.Cmd, @"D:\", tempWithSpaces, "set X=a;b", @"C:\wt\wt.exe", cmdScript);
+            Assert.False(cmdScriptWt.UseShellExecute);
+            Assert.Equal(new[] { "-d", @"D:\", "cmd.exe", "/k", cmdScript }, cmdScriptWt.ArgumentList);
+
+            // CMD direct fallback via Windows Terminal (no extra outer quotes around cmdLine!)
+            var cmdWt = TerminalService.BuildExternalTerminalStartInfo(
+                ShellKind.Cmd, @"D:\", tempWithSpaces, @"echo C:\ & echo a;b", @"C:\wt\wt.exe");
+            Assert.False(cmdWt.UseShellExecute);
+            Assert.Contains("/s", cmdWt.ArgumentList);
+            Assert.Contains("/k", cmdWt.ArgumentList);
+            string innerCmd = cmdWt.ArgumentList[^1];
+            Assert.False(innerCmd.StartsWith("\""), "Extra outer quotes cause wt.exe to pass literal quoted command to cmd.exe");
+            Assert.Contains($"type \"{tempWithSpaces}\"", innerCmd);
+            Assert.Contains(@"echo C:\", innerCmd);
+            Assert.Contains(@"a\;b", innerCmd);
+
+            // Standalone CMD without wt.exe uses /s /k "..."
+            var cmdRaw = TerminalService.BuildExternalTerminalStartInfo(
+                ShellKind.Cmd, @"D:\", tempWithSpaces, @"echo C:\", null);
+            Assert.True(cmdRaw.UseShellExecute);
+            Assert.StartsWith("/s /k \"", cmdRaw.Arguments);
+            Assert.Contains($"type \"{tempWithSpaces}\"", cmdRaw.Arguments);
+        }
+
+        [Fact]
+        public async Task TerminalViewModel_TrailingFlushAndSilenceHint_WorkWhileCommandIsStillRunning()
+        {
+            var vm = new TerminalViewModel();
+            try
+            {
+                vm.SilenceHintTimeout = TimeSpan.FromMilliseconds(200);
+
+                var runTask = vm.ExecuteCommandAsync("Write-Output 'FIRST_BURST'; Start-Sleep -Milliseconds 1500; Write-Output 'AFTER_WAIT'");
+
+                // Wait deterministically for the trailing 40 ms flush of FIRST_BURST while still running.
+                var waitBurst = System.Diagnostics.Stopwatch.StartNew();
+                while (!vm.Entries[0].Output.Contains("FIRST_BURST") && waitBurst.ElapsedMilliseconds < 2000)
+                    await Task.Delay(25);
+                Assert.True(vm.IsRunning);
+                Assert.Contains("FIRST_BURST", vm.Entries[0].Output);
+
+                // Wait deterministically for the silence hint while Start-Sleep keeps running.
+                var waitHint = System.Diagnostics.Stopwatch.StartNew();
+                while (vm.StatusText != TerminalViewModel.SilenceHintMessage && waitHint.ElapsedMilliseconds < 1200)
+                    await Task.Delay(25);
+                Assert.Equal(TerminalViewModel.SilenceHintMessage, vm.StatusText);
+
+                await runTask;
+                Assert.False(vm.IsRunning);
+                Assert.Contains("AFTER_WAIT", vm.Entries[0].Output);
+            }
+            finally
+            {
+                vm.Dispose();
+            }
         }
 
         [Fact]

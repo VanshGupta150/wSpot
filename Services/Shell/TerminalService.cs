@@ -48,6 +48,7 @@ namespace wSpot.Services
         private ShellKind _activeShell = ShellKind.PowerShell;
         private string _currentDirectory = ShellCommandHelper.GetDefaultWorkingDirectory();
         private readonly List<TerminalTranscriptItem> _transcript = new List<TerminalTranscriptItem>();
+        private readonly List<string> _pendingPsHistory = new List<string>();
         private Action<string>? _activeLineCallback;
         private TaskCompletionSource<(string Cwd, int ExitCode)>? _activeMarker;
         private string? _activeSentinel;
@@ -104,13 +105,20 @@ namespace wSpot.Services
             ShellKind shell = _activeShell;
             var outputLines = new Queue<string>();
             var outputGate = new object();
+            int droppedLines = 0;
             int? exitCode = null;
 
             string BuildOutputSnapshot()
             {
                 lock (outputGate)
                 {
-                    return string.Join(Environment.NewLine, outputLines);
+                    if (droppedLines <= 0)
+                        return string.Join(Environment.NewLine, outputLines);
+
+                    string note = $"... ({droppedLines} older line{(droppedLines == 1 ? "" : "s")} trimmed)";
+                    return outputLines.Count == 0
+                        ? note
+                        : note + Environment.NewLine + string.Join(Environment.NewLine, outputLines);
                 }
             }
 
@@ -119,8 +127,14 @@ namespace wSpot.Services
                 lock (outputGate)
                 {
                     outputLines.Enqueue(clean);
-                    while (outputLines.Count > MaxTranscriptLines)
+                    // Reserve 1 slot for the trim note once any older line is dropped.
+                    int maxKeep = droppedLines > 0 ? MaxTranscriptLines - 1 : MaxTranscriptLines;
+                    while (outputLines.Count > maxKeep)
+                    {
                         outputLines.Dequeue();
+                        droppedLines++;
+                        maxKeep = MaxTranscriptLines - 1;
+                    }
                 }
             }
 
@@ -181,6 +195,12 @@ namespace wSpot.Services
                 string sentinel = $"__WSPOT_END_{Guid.NewGuid():N}__";
                 var tcs = new TaskCompletionSource<(string Cwd, int ExitCode)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
+                // Track ONLY new PowerShell commands for PSReadLine history on Ctrl+Enter hand-off.
+                if (shell == ShellKind.PowerShell)
+                {
+                    lock (_pendingPsHistory) { _pendingPsHistory.Add(trimmed); }
+                }
+
                 lock (_procGate)
                 {
                     _activeSentinel = sentinel;
@@ -198,13 +218,16 @@ namespace wSpot.Services
 
                     if (shell == ShellKind.PowerShell)
                     {
-                        _stdin.WriteLine(trimmed);
-                        _stdin.WriteLine($"$__ws_ec = if ($?) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}; [Console]::Out.WriteLine(\"{sentinel}|$($PWD.Path)|$__ws_ec\")");
+                        // Base64-encode the command so unclosed quotes (e.g. `echo "abc`) or trailing
+                        // pipes (`Get-ChildItem |`) can never swallow the sentinel and hang.
+                        _stdin.WriteLine(BuildPowerShellCommandLine(trimmed, sentinel));
                     }
                     else
                     {
+                        // Quote "%CD%" as the last field so folders containing `&` (e.g. `R&D`)
+                        // never break the sentinel line or corrupt ERRORLEVEL.
                         _stdin.WriteLine(trimmed);
-                        _stdin.WriteLine($"echo {sentinel}^|%CD%^|%ERRORLEVEL%");
+                        _stdin.WriteLine($"echo {sentinel}^|%ERRORLEVEL%^|\"%CD%\"");
                     }
 
                     _stdin.Flush();
@@ -300,9 +323,26 @@ namespace wSpot.Services
         }
 
         /// <summary>
+        /// Builds the PowerShell wrapper line that runs <paramref name="command"/> from UTF-8 Base64
+        /// via dot-sourced ScriptBlock creation, preserving cd/variables and preventing syntax
+        /// errors (like unclosed quotes or trailing pipes) from swallowing the end sentinel.
+        /// </summary>
+        public static string BuildPowerShellCommandLine(string command, string sentinel)
+        {
+            string payload = command + "\r\n$global:__ws_ok = $?";
+            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
+            return
+                $"$global:__ws_ok = $false; $__ws_parse_err = $false; " +
+                $"try {{ . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))) }} " +
+                $"catch {{ $__ws_parse_err = $true; [Console]::Error.WriteLine($_.ToString()) }}; " +
+                $"$__ws_ec = if ($__ws_parse_err) {{ 1 }} elseif ($global:__ws_ok) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}; " +
+                $"[Console]::Out.WriteLine(\"{sentinel}|$__ws_ec|`\"$($PWD.Path)`\"\")";
+        }
+
+        /// <summary>
         /// Rule 7: Opens Windows Terminal (wt.exe) if installed (else powershell.exe/cmd.exe)
         /// at the current folder, prints the earlier transcript from a temp file (deleted right
-        /// after printing), appends earlier commands to PSReadLine history (PowerShell only),
+        /// after printing), appends ONLY new PowerShell commands to PSReadLine history,
         /// and optionally runs whatever command is currently typed in the box.
         /// </summary>
         public bool OpenInExternalTerminal(ShellKind? targetShell, string? commandToRun, out string? error)
@@ -318,8 +358,17 @@ namespace wSpot.Services
 
             try
             {
-                if (shell == ShellKind.PowerShell && snapshot.Count > 0)
-                    AppendPowerShellHistory(snapshot.Select(s => s.Command));
+                if (shell == ShellKind.PowerShell)
+                {
+                    List<string> newPsCommands;
+                    lock (_pendingPsHistory)
+                    {
+                        newPsCommands = new List<string>(_pendingPsHistory);
+                        _pendingPsHistory.Clear();
+                    }
+                    if (newPsCommands.Count > 0)
+                        AppendPowerShellHistory(newPsCommands);
+                }
 
                 string? transcriptFile = null;
                 if (snapshot.Count > 0)
@@ -340,76 +389,158 @@ namespace wSpot.Services
                 }
 
                 string? wtPath = FindWindowsTerminalExe();
-
-                if (shell == ShellKind.PowerShell)
+                string? cmdScriptFile = null;
+                if (shell == ShellKind.Cmd && (transcriptFile is not null || pendingCmd.Length > 0))
                 {
-                    var scriptParts = new List<string>();
+                    cmdScriptFile = Path.Combine(Path.GetTempPath(), $"wspot_launch_{Guid.NewGuid():N}.cmd");
+                    var script = new StringBuilder();
+                    script.AppendLine("@echo off");
+                    script.AppendLine("chcp 65001 >nul");
                     if (transcriptFile is not null)
                     {
-                        string ef = transcriptFile.Replace("'", "''");
-                        scriptParts.Add($"Get-Content -LiteralPath '{ef}'");
-                        scriptParts.Add($"Remove-Item -LiteralPath '{ef}' -ErrorAction SilentlyContinue");
-                    }
-                    string ed = workDir.Replace("'", "''");
-                    scriptParts.Add($"Set-Location -LiteralPath '{ed}'");
-                    if (pendingCmd.Length > 0)
-                        scriptParts.Add(pendingCmd);
-
-                    string psCommand = string.Join("; ", scriptParts);
-
-                    if (wtPath is not null)
-                    {
-                        string wtArgs = $"-d \"{workDir}\" powershell.exe -NoExit -Command \"{EscapeForWindowsTerminal(psCommand).Replace("\"", "\\\"")}\"";
-                        Process.Start(new ProcessStartInfo { FileName = wtPath, Arguments = wtArgs, UseShellExecute = true })?.Dispose();
-                    }
-                    else
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "powershell.exe",
-                            Arguments = $"-NoExit -Command \"{psCommand.Replace("\"", "\\\"")}\"",
-                            WorkingDirectory = workDir,
-                            UseShellExecute = true
-                        })?.Dispose();
-                    }
-                }
-                else
-                {
-                    var cmdParts = new List<string>();
-                    if (transcriptFile is not null)
-                    {
-                        cmdParts.Add($"type \"{transcriptFile}\"");
-                        cmdParts.Add($"del /q \"{transcriptFile}\" >nul 2>&1");
+                        script.AppendLine($"type \"{transcriptFile}\"");
+                        script.AppendLine($"del /q \"{transcriptFile}\" >nul 2>&1");
                     }
                     if (pendingCmd.Length > 0)
-                        cmdParts.Add(pendingCmd);
-
-                    string cmdLine = cmdParts.Count > 0 ? string.Join(" & ", cmdParts) : string.Empty;
-
-                    if (wtPath is not null)
-                    {
-                        string wtInner = cmdLine.Length > 0 ? $"/k \"{EscapeForWindowsTerminal(cmdLine)}\"" : string.Empty;
-                        string wtArgs = $"-d \"{workDir}\" cmd.exe {wtInner}".Trim();
-                        Process.Start(new ProcessStartInfo { FileName = wtPath, Arguments = wtArgs, UseShellExecute = true })?.Dispose();
-                    }
-                    else
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "cmd.exe",
-                            Arguments = cmdLine.Length > 0 ? $"/k \"{cmdLine}\"" : string.Empty,
-                            WorkingDirectory = workDir,
-                            UseShellExecute = true
-                        })?.Dispose();
-                    }
+                        script.AppendLine(pendingCmd);
+                    // Self-delete the launcher script after returning control to the interactive cmd prompt.
+                    script.AppendLine("(goto) 2>nul & del /q \"%~f0\" >nul 2>&1");
+                    File.WriteAllText(cmdScriptFile, script.ToString(), new UTF8Encoding(false));
                 }
 
+                var psi = BuildExternalTerminalStartInfo(shell, workDir, transcriptFile, pendingCmd, wtPath, cmdScriptFile);
+                Process.Start(psi)?.Dispose();
                 return true;
             }
             catch (Exception ex)
             {
                 error = "Could not open external terminal: " + ex.Message;
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Builds the ProcessStartInfo for external terminal hand-off using ArgumentList and
+        /// PowerShell -EncodedCommand (UTF-16LE Base64) so drive roots (D:\), trailing backslashes,
+        /// spaces in temp paths, quotes, and semicolons are all passed safely.
+        /// </summary>
+        public static ProcessStartInfo BuildExternalTerminalStartInfo(
+            ShellKind shell,
+            string workDir,
+            string? transcriptFile,
+            string? pendingCommand,
+            string? wtPath,
+            string? cmdScriptFile = null)
+        {
+            string pendingCmd = (pendingCommand ?? string.Empty).Trim();
+
+            if (shell == ShellKind.PowerShell)
+            {
+                var scriptParts = new List<string>();
+                if (!string.IsNullOrEmpty(transcriptFile))
+                {
+                    string ef = transcriptFile.Replace("'", "''");
+                    scriptParts.Add($"Get-Content -LiteralPath '{ef}'");
+                    scriptParts.Add($"Remove-Item -LiteralPath '{ef}' -ErrorAction SilentlyContinue");
+                }
+                string ed = workDir.Replace("'", "''");
+                scriptParts.Add($"Set-Location -LiteralPath '{ed}'");
+                if (pendingCmd.Length > 0)
+                    scriptParts.Add(pendingCmd);
+
+                string psScript = string.Join("; ", scriptParts);
+                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = !string.IsNullOrEmpty(wtPath) ? wtPath : "powershell.exe",
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false
+                };
+
+                if (!string.IsNullOrEmpty(wtPath))
+                {
+                    psi.ArgumentList.Add("-d");
+                    psi.ArgumentList.Add(workDir);
+                    psi.ArgumentList.Add("powershell.exe");
+                }
+
+                psi.ArgumentList.Add("-NoExit");
+                psi.ArgumentList.Add("-EncodedCommand");
+                psi.ArgumentList.Add(encoded);
+                return psi;
+            }
+            else
+            {
+                // Prefer a self-deleting .cmd script so wt.exe never sees `;`, `&`, quotes, or
+                // trailing backslashes inside pending commands or transcript paths with spaces.
+                if (!string.IsNullOrEmpty(cmdScriptFile))
+                {
+                    if (!string.IsNullOrEmpty(wtPath))
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = wtPath,
+                            WorkingDirectory = workDir,
+                            UseShellExecute = false
+                        };
+                        psi.ArgumentList.Add("-d");
+                        psi.ArgumentList.Add(workDir);
+                        psi.ArgumentList.Add("cmd.exe");
+                        psi.ArgumentList.Add("/k");
+                        psi.ArgumentList.Add(cmdScriptFile);
+                        return psi;
+                    }
+
+                    return new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/k \"{cmdScriptFile}\"",
+                        WorkingDirectory = workDir,
+                        UseShellExecute = true
+                    };
+                }
+
+                var cmdParts = new List<string>();
+                if (!string.IsNullOrEmpty(transcriptFile))
+                {
+                    cmdParts.Add($"type \"{transcriptFile}\"");
+                    cmdParts.Add($"del /q \"{transcriptFile}\" >nul 2>&1");
+                }
+                if (pendingCmd.Length > 0)
+                    cmdParts.Add(pendingCmd);
+
+                string cmdLine = cmdParts.Count > 0 ? string.Join(" & ", cmdParts) : string.Empty;
+
+                if (!string.IsNullOrEmpty(wtPath))
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = wtPath,
+                        WorkingDirectory = workDir,
+                        UseShellExecute = false
+                    };
+                    psi.ArgumentList.Add("-d");
+                    psi.ArgumentList.Add(workDir);
+                    psi.ArgumentList.Add("cmd.exe");
+                    if (cmdLine.Length > 0)
+                    {
+                        psi.ArgumentList.Add("/s");
+                        psi.ArgumentList.Add("/k");
+                        // Do NOT wrap in extra literal quotes — wt.exe already quotes argv entries
+                        // containing spaces, and extra quotes cause cmd.exe to see '"set X=a;b"'.
+                        psi.ArgumentList.Add(EscapeForWindowsTerminal(cmdLine));
+                    }
+                    return psi;
+                }
+
+                return new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = cmdLine.Length > 0 ? $"/s /k \"{cmdLine}\"" : string.Empty,
+                    WorkingDirectory = workDir,
+                    UseShellExecute = true
+                };
             }
         }
 
@@ -578,9 +709,10 @@ namespace wSpot.Services
                 int idx = line.IndexOf(sentinel + "|", StringComparison.Ordinal);
                 if (idx >= 0)
                 {
-                    string[] parts = line.Substring(idx).Split('|');
-                    string cwd = parts.Length >= 2 ? parts[1].Trim() : _currentDirectory;
-                    int ec = parts.Length >= 3 && int.TryParse(parts[2].Trim(), out int parsedEc) ? parsedEc : 0;
+                    // Format: {sentinel}|{exitCode}|"{cwd}"
+                    string[] parts = line.Substring(idx).Split(new[] { '|' }, 3);
+                    int ec = parts.Length >= 2 && int.TryParse(parts[1].Trim(), out int parsedEc) ? parsedEc : 0;
+                    string cwd = parts.Length >= 3 ? parts[2].Trim().Trim('"') : _currentDirectory;
                     marker?.TrySetResult((cwd, ec));
                     return;
                 }

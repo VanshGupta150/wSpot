@@ -159,6 +159,11 @@ namespace wSpot.ViewModels
         public ICommand OpenExternalCommand { get; }
         public ICommand OpenCurrentFolderCommand { get; }
 
+        public const int RefreshIntervalMilliseconds = 40;
+        public const string SilenceHintMessage = "Waiting for input? Press Ctrl+C, then Up and Ctrl+Enter to run it in a real terminal.";
+
+        public TimeSpan SilenceHintTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
         public Action? ScrollToBottomRequested { get; set; }
         public Action? CloseLauncherRequested { get; set; }
         public Action<string>? CopyToClipboard { get; set; }
@@ -247,43 +252,162 @@ namespace wSpot.ViewModels
 
             var lineBuffer = new Queue<string>();
             var gate = new object();
+            int droppedLines = 0;
             var sw = Stopwatch.StartNew();
+            bool dirty = false;
+            bool trailingScheduled = false;
+            long lastOutputTick = Stopwatch.GetTimestamp();
+            bool showingSilenceHint = false;
+            using var flushCts = new CancellationTokenSource();
             _cts = new CancellationTokenSource();
+
+            void PushSnapshot(string snapshot)
+            {
+                if (flushCts.IsCancellationRequested) return;
+                var dispatcher = App.Current?.Dispatcher;
+                if (dispatcher is not null)
+                {
+                    dispatcher.BeginInvoke(() =>
+                    {
+                        if (flushCts.IsCancellationRequested) return;
+                        item.Output = snapshot;
+                        if (showingSilenceHint)
+                        {
+                            showingSilenceHint = false;
+                            StatusText = $"Running in {CurrentDirectory}...";
+                        }
+                        ScrollToBottomRequested?.Invoke();
+                    });
+                }
+                else
+                {
+                    item.Output = snapshot;
+                    if (showingSilenceHint)
+                    {
+                        showingSilenceHint = false;
+                        StatusText = $"Running in {CurrentDirectory}...";
+                    }
+                }
+            }
+
+            string BuildSnapshotLocked()
+            {
+                if (droppedLines <= 0)
+                    return string.Join(Environment.NewLine, lineBuffer);
+
+                string note = $"... ({droppedLines} older line{(droppedLines == 1 ? "" : "s")} trimmed)";
+                return lineBuffer.Count == 0
+                    ? note
+                    : note + Environment.NewLine + string.Join(Environment.NewLine, lineBuffer);
+            }
+
+            // Watchdog: if a running command stays silent past SilenceHintTimeout, show a helpful hint.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    int pollMs = (int)Math.Clamp(SilenceHintTimeout.TotalMilliseconds / 4, 25, 1000);
+                    while (!flushCts.IsCancellationRequested)
+                    {
+                        await Task.Delay(pollMs, flushCts.Token).ConfigureAwait(false);
+                        if (flushCts.IsCancellationRequested) break;
+
+                        double silentMs = Stopwatch.GetElapsedTime(Interlocked.Read(ref lastOutputTick)).TotalMilliseconds;
+                        if (!showingSilenceHint && silentMs >= SilenceHintTimeout.TotalMilliseconds)
+                        {
+                            showingSilenceHint = true;
+                            var dispatcher = App.Current?.Dispatcher;
+                            if (dispatcher is not null)
+                            {
+                                _ = dispatcher.BeginInvoke(() =>
+                                {
+                                    if (!flushCts.IsCancellationRequested && IsRunning)
+                                        StatusText = SilenceHintMessage;
+                                });
+                            }
+                            else if (IsRunning)
+                            {
+                                StatusText = SilenceHintMessage;
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { }
+            });
 
             try
             {
                 var result = await _terminal.RunAsync(trimmed, line =>
                 {
-                    string snapshot;
-                    bool flush;
+                    Interlocked.Exchange(ref lastOutputTick, Stopwatch.GetTimestamp());
+                    string? immediateSnapshot = null;
+                    int scheduleDelayMs = 0;
+
                     lock (gate)
                     {
                         lineBuffer.Enqueue(line);
-                        while (lineBuffer.Count > TerminalService.MaxTranscriptLines)
-                            lineBuffer.Dequeue();
-
-                        flush = sw.ElapsedMilliseconds >= 40;
-                        if (flush) sw.Restart();
-                        snapshot = flush ? string.Join(Environment.NewLine, lineBuffer) : string.Empty;
-                    }
-
-                    if (!flush) return;
-
-                    var dispatcher = App.Current?.Dispatcher;
-                    if (dispatcher is not null)
-                    {
-                        dispatcher.BeginInvoke(() =>
+                        int maxKeep = droppedLines > 0 ? TerminalService.MaxTranscriptLines - 1 : TerminalService.MaxTranscriptLines;
+                        while (lineBuffer.Count > maxKeep)
                         {
-                            item.Output = snapshot;
-                            ScrollToBottomRequested?.Invoke();
-                        });
+                            lineBuffer.Dequeue();
+                            droppedLines++;
+                            maxKeep = TerminalService.MaxTranscriptLines - 1;
+                        }
+
+                        long elapsed = sw.ElapsedMilliseconds;
+                        if (elapsed >= RefreshIntervalMilliseconds)
+                        {
+                            sw.Restart();
+                            dirty = false;
+                            immediateSnapshot = BuildSnapshotLocked();
+                        }
+                        else
+                        {
+                            dirty = true;
+                            if (!trailingScheduled)
+                            {
+                                trailingScheduled = true;
+                                scheduleDelayMs = (int)Math.Max(1, RefreshIntervalMilliseconds - elapsed);
+                            }
+                        }
                     }
-                    else
+
+                    if (immediateSnapshot is not null)
                     {
-                        item.Output = snapshot;
+                        PushSnapshot(immediateSnapshot);
+                    }
+                    else if (scheduleDelayMs > 0)
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await Task.Delay(scheduleDelayMs, flushCts.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return;
+                            }
+
+                            string? trailingSnapshot = null;
+                            lock (gate)
+                            {
+                                trailingScheduled = false;
+                                if (dirty && !flushCts.IsCancellationRequested)
+                                {
+                                    dirty = false;
+                                    sw.Restart();
+                                    trailingSnapshot = BuildSnapshotLocked();
+                                }
+                            }
+
+                            if (trailingSnapshot is not null)
+                                PushSnapshot(trailingSnapshot);
+                        });
                     }
                 }, _cts.Token);
 
+                flushCts.Cancel();
                 item.Output = result.Output;
                 item.ExitCode = result.ExitCode;
                 item.OpenedExternally = result.OpenedExternally;
@@ -310,12 +434,14 @@ namespace wSpot.ViewModels
             }
             catch (Exception ex)
             {
+                flushCts.Cancel();
                 item.Output = "Error: " + ex.Message;
                 item.ExitCode = -1;
                 StatusText = "Error: " + ex.Message;
             }
             finally
             {
+                flushCts.Cancel();
                 item.IsRunning = false;
                 IsRunning = false;
                 _cts?.Dispose();
